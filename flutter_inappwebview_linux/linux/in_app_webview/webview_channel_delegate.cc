@@ -224,6 +224,22 @@ void WebViewChannelDelegate::HandleMethodCall(FlMethodCall* method_call) {
   const gchar* methodName = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);
 
+  if (string_equals(methodName, "prepareStaticDocument")) {
+    webView->PrepareStaticDocument(method_call);
+    return;
+  }
+  if (string_equals(methodName, "closeStaticDocument")) {
+    g_autoptr(FlValue) closed = make_fl_value(webView->CloseStaticDocument());
+    fl_method_call_respond_success(method_call, closed, nullptr);
+    return;
+  }
+
+  // A late load or evaluation can otherwise launch a fresh web process.
+  if (webView->IsStaticDocumentClosed()) {
+    fl_method_call_respond_success(method_call, nullptr, nullptr);
+    return;
+  }
+
   // === InAppBrowser-specific methods ===
   // When this WebView is embedded in an InAppBrowser, forward browser-specific methods
   InAppBrowser* inAppBrowser = webView->getInAppBrowserDelegate();
@@ -1293,8 +1309,9 @@ void WebViewChannelDelegate::onCallJsHandler(
           cb->handleResult(returnValue);
         } else if (FL_IS_METHOD_ERROR_RESPONSE(response)) {
           FlMethodErrorResponse* errorResponse = FL_METHOD_ERROR_RESPONSE(response);
+          const auto* message = fl_method_error_response_get_message(errorResponse);
           cb->handleError(fl_method_error_response_get_code(errorResponse),
-                          fl_method_error_response_get_message(errorResponse));
+                          message ? message : "");
         } else {
           cb->handleNotImplemented();
         }

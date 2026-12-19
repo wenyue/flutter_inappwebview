@@ -14,6 +14,7 @@
 #include "../utils/vector.h"
 #include "../webview_environment/webview_environment_manager.h"
 #include "in_app_webview_manager.h"
+#include "static_document.h"
 
 namespace flutter_inappwebview_plugin
 {
@@ -62,6 +63,10 @@ namespace flutter_inappwebview_plugin
   void InAppWebViewManager::HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& method_call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result)
   {
+    if (method_call.method_name() == "getStaticDocumentSupport") {
+      result->Success(isSupported() ? StaticDocument::support() : flutter::EncodableValue());
+      return;
+    }
     auto* arguments = std::get_if<flutter::EncodableMap>(method_call.arguments());
     auto& methodName = method_call.method_name();
 
@@ -120,6 +125,20 @@ namespace flutter_inappwebview_plugin
     auto keepAliveId = get_optional_fl_map_value<std::string>(*arguments, "keepAliveId");
     auto windowId = get_optional_fl_map_value<int64_t>(*arguments, "windowId");
 
+    auto initialSettings = std::make_shared<InAppWebViewSettings>(settingsMap);
+    initialSettings->staticDocument = get_fl_map_value<bool>(settingsMap, "staticDocument", false);
+    auto webViewEnvironment = webViewEnvironmentId.has_value() && map_contains(plugin->webViewEnvironmentManager->webViewEnvironments, webViewEnvironmentId.value())
+      ? plugin->webViewEnvironmentManager->webViewEnvironments.at(webViewEnvironmentId.value()).get() : nullptr;
+
+    // A reused controller or initial navigation could run content before the host verifies preparation.
+    if (initialSettings->staticDocument && (!initialSettings->incognito || !webViewEnvironment ||
+        !webViewEnvironment->canHostStaticDocument() || !webViewEnvironment->getEnvironment() ||
+        keepAliveId || windowId || fl_map_contains_not_null(*arguments, "headlessWebViewId") ||
+        initialFile || initialDataMap || urlRequestMap || (initialUserScriptList && !initialUserScriptList->empty()))) {
+      result_->Error("0", "A static document requires a new, empty private WebView.");
+      return;
+    }
+
     RECT bounds;
     GetClientRect(plugin->registrar->GetView()->GetNativeWindow(), &bounds);
 
@@ -129,6 +148,10 @@ namespace flutter_inappwebview_plugin
       nullptr,
       windowClass_.hInstance, nullptr);
 
+    if (initialSettings->staticDocument && !hwnd) {
+      result_->Error("0", "Cannot create the static document window.");
+      return;
+    }
     if (keepAliveId.has_value() && map_contains(keepAliveWebViews, keepAliveId.value())) {
       auto webView = std::move(keepAliveWebViews.at(keepAliveId.value())->view);
       keepAliveWebViews.erase(keepAliveId.value());
@@ -142,11 +165,6 @@ namespace flutter_inappwebview_plugin
       result_->Success(textureId);
       return;
     }
-
-    auto webViewEnvironment = webViewEnvironmentId.has_value() && map_contains(plugin->webViewEnvironmentManager->webViewEnvironments, webViewEnvironmentId.value())
-      ? plugin->webViewEnvironmentManager->webViewEnvironments.at(webViewEnvironmentId.value()).get() : nullptr;
-
-    auto initialSettings = std::make_shared<InAppWebViewSettings>(settingsMap);
 
     InAppWebView::createInAppWebViewEnv(hwnd, true, webViewEnvironment, initialSettings,
       [=](wil::com_ptr<ICoreWebView2Environment> webViewEnv,
@@ -204,6 +222,9 @@ namespace flutter_inappwebview_plugin
           result_->Success(textureId);
         }
         else {
+          if (initialSettings->staticDocument && hwnd) {
+            DestroyWindow(hwnd);
+          }
           result_->Error("0", "Cannot create the InAppWebView instance!");
         }
       }

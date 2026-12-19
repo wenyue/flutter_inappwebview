@@ -32,6 +32,7 @@
 
 namespace flutter_inappwebview_plugin
 {
+  class StaticDocument;
   class InAppBrowser;
   class PrintJobManager;
   class PrintJobController;
@@ -107,6 +108,7 @@ namespace flutter_inappwebview_plugin
     wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController;
     wil::com_ptr<ICoreWebView2> webView;
     std::unique_ptr<WebViewChannelDelegate> channelDelegate;
+    std::shared_ptr<StaticDocument> staticDocument;
     std::unique_ptr<FindInteractionController> findInteractionController;
     std::unique_ptr<PrintJobManager> printJobManager;
     std::shared_ptr<InAppWebViewSettings> settings;

@@ -9,6 +9,7 @@
 #include "../utils/uuid.h"
 #include "in_app_webview.h"
 #include "webview_channel_delegate.h"
+#include "static_document.h"
 
 namespace flutter_inappwebview_plugin
 {
@@ -153,6 +154,11 @@ namespace flutter_inappwebview_plugin
   {
     if (!webView) {
       result->Success();
+      return;
+    }
+
+    if (webView->staticDocument) {
+      webView->staticDocument->handle(method_call, std::move(result));
       return;
     }
 

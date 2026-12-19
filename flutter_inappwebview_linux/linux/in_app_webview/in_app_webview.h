@@ -81,9 +81,13 @@ class UserContentController;
 class WebMessageChannel;
 class WebMessageListener;
 class WebViewChannelDelegate;
+namespace static_document {
+class StaticDocument;
+}
 
 struct InAppWebViewCreationParams {
   int64_t id;
+  bool staticDocument = false;
   PluginInstance* plugin = nullptr;  // Plugin instance for accessing managers
   GtkWindow* gtkWindow = nullptr;  // Cached GTK window from manager
   FlView* flView = nullptr;  // Cached FlView for focus restoration
@@ -133,6 +137,10 @@ class InAppWebView {
   int64_t id() const { return id_; }
   WebKitWebView* webview() const { return webview_; }
   WebViewChannelDelegate* channel_delegate() const { return channel_delegate_.get(); }
+  static FlValue* StaticDocumentSupport(const std::string& entry = {});
+  void PrepareStaticDocument(FlMethodCall* call);
+  bool CloseStaticDocument();
+  bool IsStaticDocumentClosed() const;
   FlPluginRegistrar* registrar() const { return registrar_; }
 
   // Attach/recreate the Dart method channel using the given [channel_id].
@@ -466,6 +474,8 @@ class InAppWebView {
 
   // WPE WebKit view
   WebKitWebView* webview_ = nullptr;
+  std::shared_ptr<static_document::StaticDocument> static_document_;
+  guint frame_displayed_callback_id_ = 0;
 
 #ifdef HAVE_WPE_PLATFORM
   // === WPEPlatform API members (modern) ===
@@ -478,6 +488,7 @@ class InAppWebView {
   void* current_egl_image_ = nullptr;     // EGL image created from current buffer
   uint32_t current_buffer_width_ = 0;     // Width of current buffer
   uint32_t current_buffer_height_ = 0;    // Height of current buffer
+  guint initial_resize_id_ = 0;
   gulong buffer_rendered_handler_ = 0;    // Signal handler ID for buffer-rendered
   gulong scale_changed_handler_ = 0;      // Signal handler ID for notify::scale-factor
   mutable std::mutex wpe_buffer_mutex_;   // Mutex for thread-safe buffer access

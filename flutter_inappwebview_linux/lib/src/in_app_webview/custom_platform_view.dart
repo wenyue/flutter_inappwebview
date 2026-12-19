@@ -125,11 +125,8 @@ class CustomFlutterViewControllerValue {
 /// Controls a WebView and provides streams for various change events.
 class CustomPlatformViewController
     extends ValueNotifier<CustomFlutterViewControllerValue> {
-  Completer<void> _creatingCompleter = Completer<void>();
   int _textureId = 0;
   bool _isDisposed = false;
-
-  Future<void> get ready => _creatingCompleter.future;
 
   late MethodChannel _methodChannel;
   late EventChannel _eventChannel;
@@ -157,6 +154,12 @@ class CustomPlatformViewController
       arguments,
     ))!;
 
+    // Creation cannot be cancelled. Never publish an ID to an unmounted view.
+    if (_isDisposed) {
+      await _disposeTexture();
+      return;
+    }
+
     _methodChannel = MethodChannel(
       'com.pichillilorenzo/custom_platform_view_$_textureId',
     );
@@ -180,20 +183,26 @@ class CustomPlatformViewController
 
     value = value.copyWith(isInitialized: true);
 
-    _creatingCompleter.complete();
-
     onPlatformViewCreated?.call(_textureId);
   }
 
+  Future<void> _disposeTexture() =>
+      _pluginChannel.invokeMethod<void>('dispose', {'id': _textureId});
+
   @override
   Future<void> dispose() async {
-    await _creatingCompleter.future;
-    if (!_isDisposed) {
-      _isDisposed = true;
-      await _eventStreamSubscription?.cancel();
-      await _pluginChannel.invokeMethod('dispose', {"id": _textureId});
-    }
+    if (_isDisposed) return;
+    _isDisposed = true;
+    final initialized = value.isInitialized;
     super.dispose();
+    if (!initialized) return;
+
+    _methodChannel.setMethodCallHandler(null);
+    try {
+      await _eventStreamSubscription?.cancel();
+    } finally {
+      await _disposeTexture();
+    }
   }
 
   /// Sets the surface size to the provided [size].
@@ -383,24 +392,34 @@ class _CustomPlatformViewState extends State<CustomPlatformView> {
   void initState() {
     super.initState();
 
-    _controller.initialize(
-      onPlatformViewCreated: (id) {
-        widget.onPlatformViewCreated?.call(id);
-        setState(() {});
-      },
-      arguments: widget.creationParams,
-    );
-
-    // Report initial surface size
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _reportSurfaceSize();
-    });
+    unawaited(_initialize());
 
     _cursorSubscription = _controller._cursor.listen((cursor) {
+      if (!mounted) return;
       setState(() {
         _cursor = cursor;
       });
     });
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await _controller.initialize(arguments: widget.creationParams);
+    } on PlatformException catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'flutter_inappwebview_linux',
+          context: ErrorDescription('while creating a Linux WebView'),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) => _reportSurfaceSize());
+    widget.onPlatformViewCreated?.call(_controller._textureId);
   }
 
   @override
@@ -497,6 +516,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView> {
                     // the view rather than focusing the clicked element.
                     if (_controller.value.isInitialized) {
                       await _controller._setFocused(true);
+                      if (!mounted) return;
                     }
                     _focusNode.requestFocus();
                   }
@@ -659,10 +679,10 @@ class _CustomPlatformViewState extends State<CustomPlatformView> {
     );
   }
 
-  void _reportSurfaceSize() async {
+  void _reportSurfaceSize() {
+    if (!mounted || !_controller.value.isInitialized) return;
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
     if (box != null) {
-      await _controller.ready;
       unawaited(
         _controller._setSize(
           box.size,
@@ -678,9 +698,9 @@ class _CustomPlatformViewState extends State<CustomPlatformView> {
 
   @override
   void dispose() {
-    super.dispose();
     _cursorSubscription?.cancel();
-    _controller.dispose();
+    unawaited(_controller.dispose());
     _focusNode.dispose();
+    super.dispose();
   }
 }

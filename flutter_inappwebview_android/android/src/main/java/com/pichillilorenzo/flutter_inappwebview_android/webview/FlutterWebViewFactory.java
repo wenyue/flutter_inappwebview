@@ -10,6 +10,7 @@ import com.pichillilorenzo.flutter_inappwebview_android.headless_in_app_webview.
 import com.pichillilorenzo.flutter_inappwebview_android.webview.in_app_webview.FlutterWebView;
 
 import java.util.HashMap;
+import java.util.Map;
 
 import io.flutter.plugin.common.StandardMessageCodec;
 import io.flutter.plugin.platform.PlatformView;
@@ -27,6 +28,10 @@ public class FlutterWebViewFactory extends PlatformViewFactory {
   @Override
   public PlatformView create(Context context, int id, Object args) {
     HashMap<String, Object> params = (HashMap<String, Object>) args;
+    if (params.get("initialSettings") instanceof Map<?, ?> settings
+        && Boolean.TRUE.equals(settings.get("staticDocument"))) {
+      return new StaticDocumentView(context, id, plugin.messenger, params);
+    }
     FlutterWebView flutterWebView = null;
     Object viewId = id;
 

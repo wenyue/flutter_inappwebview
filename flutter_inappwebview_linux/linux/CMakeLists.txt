@@ -75,8 +75,10 @@ if(WPE_PLATFORM_FOUND AND WPE_PLATFORM_HEADLESS_FOUND)
   # The pkg-config file may exist but WebKit headers may not have the required functions
   # This happens when WPE WebKit is rebuilt without WPEPlatform support
   include(CheckCXXSourceCompiles)
-  set(CMAKE_REQUIRED_INCLUDES ${WPE_WEBKIT_INCLUDE_DIRS} ${WPE_PLATFORM_INCLUDE_DIRS})
-  set(CMAKE_REQUIRED_LIBRARIES ${WPE_WEBKIT_LIBRARIES} ${WPE_PLATFORM_LIBRARIES})
+  include(CMakePushCheckState)
+  cmake_push_check_state(RESET)
+  # Bare library names lose the search paths of a project-local WPE build.
+  set(CMAKE_REQUIRED_LIBRARIES PkgConfig::WPE_WEBKIT PkgConfig::WPE_PLATFORM)
   check_cxx_source_compiles("
     #include <wpe/webkit.h>
     int main() {
@@ -84,9 +86,10 @@ if(WPE_PLATFORM_FOUND AND WPE_PLATFORM_HEADLESS_FOUND)
       webkit_web_view_get_wpe_view(view);
       return 0;
     }
-  " WEBKIT_HAS_WPE_PLATFORM_API)
+  " WEBKIT_LINKS_WPE_PLATFORM_API)
+  cmake_pop_check_state()
   
-  if(WEBKIT_HAS_WPE_PLATFORM_API)
+  if(WEBKIT_LINKS_WPE_PLATFORM_API)
     message(STATUS "flutter_inappwebview_linux: Found wpe-platform-2.0 (WPEPlatform API - DEFAULT)")
     message(STATUS "flutter_inappwebview_linux: Found wpe-platform-headless-2.0")
     message(STATUS "flutter_inappwebview_linux: WebKit has WPEPlatform API support (webkit_web_view_get_wpe_view)")
@@ -177,6 +180,7 @@ list(APPEND PLUGIN_SOURCES
   "utils/software_rendering.cc"
   "web_storage_manager.cc"
   "webview_environment.cc"
+  "static_document/static_document.cc"
   "content_blocker/content_blocker_handler.cc"
   "find_interaction/find_interaction_controller.cc"
   "find_interaction/find_interaction_channel_delegate.cc"
@@ -281,6 +285,23 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::LIBWPE)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WAYLAND_SERVER)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::LIBSECRET)
 
+# Web-process extensions must live in a dedicated, app-owned directory. WPE
+# loads every module there, so never point it at the bundle's general lib/.
+pkg_check_modules(WPE_EXTENSION QUIET IMPORTED_TARGET wpe-web-process-extension-2.0>=2.50)
+if(HAVE_WPE_PLATFORM AND WPE_EXTENSION_FOUND AND
+   WPE_EXTENSION_VERSION VERSION_EQUAL WPE_WEBKIT_VERSION)
+  add_library(flutter_inappwebview_static_document MODULE
+    static_document/web_process_extension.cc)
+  target_link_libraries(flutter_inappwebview_static_document PRIVATE PkgConfig::WPE_EXTENSION)
+  set_target_properties(flutter_inappwebview_static_document PROPERTIES
+    OUTPUT_NAME static_document CXX_VISIBILITY_PRESET hidden INSTALL_RPATH "$ORIGIN/.."
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib/flutter_inappwebview_static_document")
+  add_dependencies(${PLUGIN_NAME} flutter_inappwebview_static_document)
+  target_compile_definitions(${PLUGIN_NAME} PRIVATE HAVE_WPE_STATIC_DOCUMENT=1)
+  install(TARGETS flutter_inappwebview_static_document
+    LIBRARY DESTINATION lib/flutter_inappwebview_static_document COMPONENT Runtime)
+endif()
+
 # Link WPEPlatform if available (new API - default)
 if(HAVE_WPE_PLATFORM)
   target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WPE_PLATFORM)
@@ -379,6 +400,17 @@ message("Unit tests require CMake 3.11.0 or later")
 else()
 set(TEST_RUNNER "${PROJECT_NAME}_test")
 enable_testing()
+
+if(TARGET flutter_inappwebview_static_document)
+  add_executable(static_document_test
+    test/static_document_test.cc static_document/static_document.cc)
+  target_compile_definitions(static_document_test PRIVATE HAVE_WPE_STATIC_DOCUMENT=1)
+  target_include_directories(static_document_test PRIVATE static_document)
+  target_link_libraries(static_document_test PRIVATE PkgConfig::WPE_WEBKIT
+    PkgConfig::WPE_PLATFORM PkgConfig::WPE_PLATFORM_HEADLESS)
+  add_dependencies(static_document_test flutter_inappwebview_static_document)
+  add_test(NAME static_document_test COMMAND static_document_test)
+endif()
 
 # Add the Google Test dependency.
 include(FetchContent)

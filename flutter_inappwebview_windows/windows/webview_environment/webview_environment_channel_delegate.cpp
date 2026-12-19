@@ -17,6 +17,10 @@ namespace flutter_inappwebview_plugin
   void WebViewEnvironmentChannelDelegate::HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& method_call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result)
   {
+    if (method_call.method_name() == "retireStaticDocumentEnvironment") {
+      result->Success(make_fl_value(webViewEnvironment && webViewEnvironment->retireStaticDocumentEnvironment()));
+      return;
+    }
     if (!webViewEnvironment) {
       result->Success();
       return;
@@ -27,10 +31,14 @@ namespace flutter_inappwebview_plugin
 
     if (string_equals(methodName, "dispose")) {
       if (webViewEnvironment->plugin && webViewEnvironment->plugin->webViewEnvironmentManager) {
-        std::map<std::string, std::unique_ptr<WebViewEnvironment>>& webViewEnvironments = webViewEnvironment->plugin->webViewEnvironmentManager->webViewEnvironments;
-        auto& id = webViewEnvironment->id;
-        if (map_contains(webViewEnvironments, id)) {
-          webViewEnvironments.erase(id);
+        auto& environments = webViewEnvironment->plugin->webViewEnvironmentManager->webViewEnvironments;
+        auto entry = environments.find(webViewEnvironment->id);
+        if (entry != environments.end() && entry->second.get() == webViewEnvironment) {
+          auto environment = std::move(entry->second);
+          environment->channelDelegate->UnregisterMethodCallHandler();
+          environments.erase(entry);
+          result->Success();
+          return;
         }
       }
       result->Success();

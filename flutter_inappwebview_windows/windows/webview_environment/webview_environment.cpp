@@ -12,7 +12,7 @@ namespace flutter_inappwebview_plugin
 
   WebViewEnvironment::WebViewEnvironment(const FlutterInappwebviewWindowsPlugin* plugin, const std::string& id)
     : plugin(plugin), id(id),
-    channelDelegate(std::make_unique<WebViewEnvironmentChannelDelegate>(this, plugin->registrar->messenger()))
+    channelDelegate(std::make_shared<WebViewEnvironmentChannelDelegate>(this, plugin->registrar->messenger()))
   {}
 
   void WebViewEnvironment::create(const std::unique_ptr<WebViewEnvironmentSettings> settings, const std::function<void(HRESULT)> completionHandler)
@@ -48,7 +48,9 @@ namespace flutter_inappwebview_plugin
       }
       wil::com_ptr<ICoreWebView2EnvironmentOptions2> options2;
       if (succeededOrLog(options->QueryInterface(IID_PPV_ARGS(&options2))) && settings->exclusiveUserDataFolderAccess.has_value()) {
-        options2->put_ExclusiveUserDataFolderAccess(settings->exclusiveUserDataFolderAccess.value());
+        auto hr = options2->put_ExclusiveUserDataFolderAccess(settings->exclusiveUserDataFolderAccess.value());
+        exclusiveUserDataFolder_ = SUCCEEDED(hr) && settings->exclusiveUserDataFolderAccess.value() &&
+          settings->userDataFolder.has_value() && !settings->userDataFolder->empty();
       }
       wil::com_ptr<ICoreWebView2EnvironmentOptions3> options3;
       if (succeededOrLog(options->QueryInterface(IID_PPV_ARGS(&options3))) && settings->isCustomCrashReportingEnabled.has_value()) {
@@ -92,7 +94,7 @@ namespace flutter_inappwebview_plugin
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [this, hwnd, completionHandler](HRESULT result, wil::com_ptr<ICoreWebView2Environment> environment) -> HRESULT
         {
-          if (succeededOrLog(result)) {
+          if (succeededOrLog(result) && environment) {
             environment_ = std::move(environment);
 
             auto add_NewBrowserVersionAvailable_HResult = environment_->add_NewBrowserVersionAvailable(Callback<ICoreWebView2NewBrowserVersionAvailableEventHandler>(
@@ -123,6 +125,8 @@ namespace flutter_inappwebview_plugin
                   return S_OK;
                 }
               ).Get(), &browserProcessExitedToken_);
+              // The host waits for this event before deleting a static document's private folder.
+              observesBrowserExit_ = SUCCEEDED(add_BrowserProcessExited_HResult);
               failedLog(add_BrowserProcessExited_HResult);
             }
 
@@ -134,12 +138,15 @@ namespace flutter_inappwebview_plugin
                     return S_OK;
                   }
                   if (auto environment13 = environment_.try_query<ICoreWebView2Environment13>()) {
+                    // Removing the event handler cannot cancel a query already in flight.
+                    std::weak_ptr<WebViewEnvironmentChannelDelegate> weakDelegate = channelDelegate;
                     auto hr = environment13->GetProcessExtendedInfos(Callback<ICoreWebView2GetProcessExtendedInfosCompletedHandler>(
-                      [this](HRESULT error, wil::com_ptr<ICoreWebView2ProcessExtendedInfoCollection> processCollection) -> HRESULT
+                      [weakDelegate](HRESULT error, wil::com_ptr<ICoreWebView2ProcessExtendedInfoCollection> processCollection) -> HRESULT
                       {
-                        if (succeededOrLog(error) && processCollection) {
+                        auto delegate = weakDelegate.lock();
+                        if (delegate && succeededOrLog(error) && processCollection) {
                           auto browserProcessInfosChangedDetail = BrowserProcessInfosChangedDetail::fromICoreWebView2ProcessExtendedInfoCollection(processCollection);
-                          channelDelegate->onProcessInfosChanged(std::move(browserProcessInfosChangedDetail));
+                          delegate->onProcessInfosChanged(std::move(browserProcessInfosChangedDetail));
                         }
                         return S_OK;
                       }).Get());
@@ -162,7 +169,7 @@ namespace flutter_inappwebview_plugin
             completionHandler(S_OK);
           }
           else if (completionHandler) {
-            completionHandler(result);
+            completionHandler(FAILED(result) ? result : E_FAIL);
           }
           return S_OK;
         }).Get());
@@ -172,10 +179,10 @@ namespace flutter_inappwebview_plugin
     }
   }
 
-  void WebViewEnvironment::useTempWebView(const std::function<void(wil::com_ptr<ICoreWebView2Controller>, wil::com_ptr<ICoreWebView2>)> completionHandler) const
+  void WebViewEnvironment::useTempWebView(const std::function<void(wil::com_ptr<ICoreWebView2Controller>, wil::com_ptr<ICoreWebView2>)> completionHandler)
   {
     auto hwnd = plugin->webViewEnvironmentManager->getHWND();
-    if (!hwnd) {
+    if (!hwnd || !beginControllerAttempt(false)) {
       if (completionHandler) {
         completionHandler(nullptr, nullptr);
       }
@@ -183,7 +190,7 @@ namespace flutter_inappwebview_plugin
     }
 
     auto hr = environment_->CreateCoreWebView2Controller(hwnd, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-      [this, completionHandler](HRESULT result, wil::com_ptr<ICoreWebView2Controller> controller) -> HRESULT
+      [completionHandler](HRESULT result, wil::com_ptr<ICoreWebView2Controller> controller) -> HRESULT
       {
         if (succeededOrLog(result)) {
           controller->put_IsVisible(false);

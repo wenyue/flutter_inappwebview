@@ -230,6 +230,31 @@ InAppWebViewSettings::InAppWebViewSettings(FlValue* map) : InAppWebViewSettings(
   }
 }
 
+// Apply before both initial and updated settings reach WebKit. The dedicated
+// bridge does not need the ordinary browser's scripts or inspection privileges.
+void InAppWebViewSettings::enforceStaticDocumentPolicy() {
+  incognito = true;
+  isInspectable = false;
+  enableDeveloperExtras = false;
+  enableWriteConsoleMessagesToStdout = false;
+  javaScriptBridgeEnabled = false;
+  javaScriptCanOpenWindowsAutomatically = false;
+  javaScriptCanAccessClipboard = false;
+  disableContextMenu = true;
+  allowModalDialogs = false;
+  isElementFullscreenEnabled = false;
+  enableMediaStream = false;
+  enableWebRTC = false;
+  webRTCUdpPortsRange.clear();
+  enableDnsPrefetching = false;
+  enableHyperlinkAuditing = false;
+  allowFileAccessFromFileURLs = false;
+  allowUniversalAccessFromFileURLs = false;
+  allowTopNavigationToDataUrls = false;
+  disableWebSecurity = false;
+  corsAllowlist.reset();
+}
+
 void InAppWebViewSettings::applyToWebView(WebKitWebView* webview) const {
   if (webview == nullptr) {
     return;

@@ -2,12 +2,14 @@
 #define FLUTTER_INAPPWEBVIEW_PLUGIN_WEBVIEW_ENVIRONMENT_H_
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 #include <WebView2.h>
 #include <wil/com.h>
 
 #include "../flutter_inappwebview_windows_plugin.h"
+#include "controller_usage.h"
 #include "webview_environment_channel_delegate.h"
 #include "webview_environment_settings.h"
 
@@ -22,7 +24,7 @@ namespace flutter_inappwebview_plugin
     const FlutterInappwebviewWindowsPlugin* plugin;
     std::string id;
 
-    std::unique_ptr<WebViewEnvironmentChannelDelegate> channelDelegate;
+    std::shared_ptr<WebViewEnvironmentChannelDelegate> channelDelegate;
 
     WebViewEnvironment(const FlutterInappwebviewWindowsPlugin* plugin, const std::string& id);
     ~WebViewEnvironment();
@@ -33,12 +35,27 @@ namespace flutter_inappwebview_plugin
       return environment_;
     }
     // without using a "temp" ICoreWebView2 for CookieManager and other possible usage, the onBrowserProcessExited event will never be called
-    void useTempWebView(const std::function<void(wil::com_ptr<ICoreWebView2Controller>, wil::com_ptr<ICoreWebView2>)> completionHandler) const;
+    void useTempWebView(const std::function<void(wil::com_ptr<ICoreWebView2Controller>, wil::com_ptr<ICoreWebView2>)> completionHandler);
+    bool canHostStaticDocument() const
+    {
+      return exclusiveUserDataFolder_ && observesBrowserExit_ && controllerUsage_.unused();
+    }
+    bool beginControllerAttempt(bool staticDocument)
+    {
+      return environment_ && (!staticDocument || canHostStaticDocument()) && controllerUsage_.begin(staticDocument);
+    }
+    bool retireStaticDocumentEnvironment()
+    {
+      return exclusiveUserDataFolder_ && controllerUsage_.retire() && environment_;
+    }
     bool isInterfaceSupported(const std::string& interfaceName) const;
     void getProcessInfos(const std::function<void(std::vector<std::shared_ptr<BrowserProcessInfo>>)> completionHandler) const;
     std::optional<std::string> getFailureReportFolderPath() const;
 
   private:
+    ControllerUsage controllerUsage_;
+    bool exclusiveUserDataFolder_ = false;
+    bool observesBrowserExit_ = false;
     wil::com_ptr<ICoreWebView2Environment> environment_;
     EventRegistrationToken processInfosChangedToken_ = { 0 };
     EventRegistrationToken browserProcessExitedToken_ = { 0 };

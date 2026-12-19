@@ -19,7 +19,7 @@ namespace flutter_inappwebview_plugin
     static inline const std::string METHOD_CHANNEL_NAME = "com.pichillilorenzo/flutter_webview_environment";
 
     const FlutterInappwebviewWindowsPlugin* plugin;
-    std::map<std::string, std::unique_ptr<WebViewEnvironment>> webViewEnvironments;
+    std::map<std::string, std::shared_ptr<WebViewEnvironment>> webViewEnvironments;
 
     WebViewEnvironmentManager(const FlutterInappwebviewWindowsPlugin* plugin);
     ~WebViewEnvironmentManager();

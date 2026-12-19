@@ -50,6 +50,7 @@
 #include "../print_job/print_job_manager.h"
 #include "in_app_webview.h"
 #include "in_app_webview_manager.h"
+#include "static_document.h"
 
 namespace flutter_inappwebview_plugin
 {
@@ -80,7 +81,14 @@ namespace flutter_inappwebview_plugin
       this->webViewController->put_Bounds(bounds);
     }
 
-    prepare(params);
+    if (settings->staticDocument) {
+      // The ordinary bridge, CDP listeners and permissive fallback handlers must never run in this view.
+      staticDocument = std::make_shared<StaticDocument>(*this);
+      staticDocument->installGuards();
+    }
+    else {
+      prepare(params);
+    }
   }
 
   InAppWebView::InAppWebView(InAppBrowser* inAppBrowser, const FlutterInappwebviewWindowsPlugin* plugin, const InAppWebViewCreationParams& params, const HWND parentWindow, wil::com_ptr<ICoreWebView2Environment> webViewEnv,
@@ -95,7 +103,14 @@ namespace flutter_inappwebview_plugin
     wil::com_ptr<ICoreWebView2Controller> webViewController,
     wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)> completionHandler)
   {
-    auto callback = [parentWindow, willBeSurface, completionHandler, initialSettings](HRESULT result, wil::com_ptr<ICoreWebView2Environment> env) -> HRESULT
+    // A supplied environment runs the callback synchronously. The asynchronous
+    // default-environment branch below never carries a raw environment pointer.
+    if ((webViewEnvironment && !webViewEnvironment->getEnvironment()) ||
+        (!webViewEnvironment && initialSettings && initialSettings->staticDocument)) {
+      completionHandler(nullptr, nullptr, nullptr);
+      return;
+    }
+    auto callback = [parentWindow, willBeSurface, completionHandler, initialSettings, webViewEnvironment](HRESULT result, wil::com_ptr<ICoreWebView2Environment> env) -> HRESULT
       {
         if (failedAndLog(result) || !env) {
           completionHandler(nullptr, nullptr, nullptr);
@@ -106,18 +121,34 @@ namespace flutter_inappwebview_plugin
         wil::com_ptr<ICoreWebView2Environment10> webViewEnv10;
         wil::com_ptr<ICoreWebView2ControllerOptions> options;
         if (initialSettings && succeededOrLog(env->QueryInterface(IID_PPV_ARGS(&webViewEnv10))) && succeededOrLog(webViewEnv10->CreateCoreWebView2ControllerOptions(&options))) {
-          options->put_IsInPrivateModeEnabled(initialSettings->incognito);
+          auto hr = options->put_IsInPrivateModeEnabled(initialSettings->incognito);
+          if (initialSettings->staticDocument) {
+            const auto profile = get_uuid();
+            if (FAILED(hr) || profile.empty() || FAILED(options->put_ProfileName(utf8_to_wide(profile).c_str()))) {
+              return E_FAIL;
+            }
+          }
+        }
+        else if (initialSettings && initialSettings->staticDocument) {
+          return E_NOINTERFACE;
         }
         else {
           webViewEnv10 = nullptr;
           options = nullptr;
           failedLog(env->QueryInterface(IID_PPV_ARGS(&webViewEnv3)));
         }
+        if (webViewEnvironment && !webViewEnvironment->beginControllerAttempt(initialSettings && initialSettings->staticDocument)) {
+          return E_ACCESSDENIED;
+        }
         if (willBeSurface && (webViewEnv10 || webViewEnv3)) {
           if (webViewEnv10 && options) {
-            failedLog(webViewEnv10->CreateCoreWebView2CompositionControllerWithOptions(parentWindow, options.get(), Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+            auto createResult = webViewEnv10->CreateCoreWebView2CompositionControllerWithOptions(parentWindow, options.get(), Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
               [completionHandler, env](HRESULT result, wil::com_ptr<ICoreWebView2CompositionController> compositionController) -> HRESULT
               {
+                if (!compositionController) {
+                  completionHandler(nullptr, nullptr, nullptr);
+                  return E_FAIL;
+                }
                 wil::com_ptr<ICoreWebView2Controller3> webViewController = compositionController.try_query<ICoreWebView2Controller3>();
 
                 if (failedAndLog(result) || !webViewController) {
@@ -125,17 +156,18 @@ namespace flutter_inappwebview_plugin
                   return E_FAIL;
                 }
 
-                ICoreWebView2Controller3* webViewController3;
-                if (succeededOrLog(webViewController->QueryInterface(IID_PPV_ARGS(&webViewController3)))) {
-                  webViewController3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
-                  webViewController3->put_ShouldDetectMonitorScaleChanges(FALSE);
-                  webViewController3->put_RasterizationScale(1.0);
-                }
+                webViewController->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+                webViewController->put_ShouldDetectMonitorScaleChanges(FALSE);
+                webViewController->put_RasterizationScale(1.0);
 
                 completionHandler(std::move(env), std::move(webViewController), std::move(compositionController));
                 return S_OK;
               }
-            ).Get()));
+            ).Get());
+            if (initialSettings->staticDocument) {
+              return createResult;
+            }
+            failedLog(createResult);
           }
           else {
             failedLog(webViewEnv3->CreateCoreWebView2CompositionController(parentWindow, Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
@@ -193,7 +225,7 @@ namespace flutter_inappwebview_plugin
       };
 
     HRESULT hr;
-    if (webViewEnvironment && webViewEnvironment->getEnvironment()) {
+    if (webViewEnvironment) {
       hr = callback(S_OK, webViewEnvironment->getEnvironment());
     }
     else {
@@ -214,6 +246,9 @@ namespace flutter_inappwebview_plugin
     }
     channelDelegate = channelName.has_value() ? std::make_unique<WebViewChannelDelegate>(this, plugin->registrar->messenger(), channelName.value()) :
       std::make_unique<WebViewChannelDelegate>(this, plugin->registrar->messenger());
+    if (staticDocument) {
+      return;
+    }
     findInteractionController = std::make_unique<FindInteractionController>(this, plugin->registrar->messenger());
     printJobManager = std::make_unique<PrintJobManager>(this, plugin->registrar->messenger());
   }
@@ -4123,6 +4158,10 @@ namespace flutter_inappwebview_plugin
   InAppWebView::~InAppWebView()
   {
     debugLog("dealloc InAppWebView");
+    if (staticDocument) {
+      staticDocument->close();
+      staticDocument.reset();
+    }
     userContentController = nullptr;
     if (webView) {
       failedLog(webView->Stop());

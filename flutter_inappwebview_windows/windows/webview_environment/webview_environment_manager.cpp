@@ -55,23 +55,35 @@ namespace flutter_inappwebview_plugin
 
   void WebViewEnvironmentManager::createWebViewEnvironment(const std::string& id, std::unique_ptr<WebViewEnvironmentSettings> settings, std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result)
   {
-    auto result_ = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    if (webViewEnvironments.count(id)) {
+      result->Error("0", "WebViewEnvironment already exists.");
+      return;
+    }
 
-    auto webViewEnvironment = std::make_unique<WebViewEnvironment>(plugin, id);
-    webViewEnvironment->create(std::move(settings),
-      [this, id, result_](HRESULT errorCode)
+    // Creation may fail synchronously. Register first and keep the environment alive
+    // until create returns and its completion has finished, even if the entry is erased.
+    auto environment = std::make_shared<WebViewEnvironment>(plugin, id);
+    webViewEnvironments.emplace(id, environment);
+    auto reply = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    environment->create(std::move(settings),
+      [this, managerChannel = std::weak_ptr(channel), environment, reply](HRESULT errorCode)
       {
-        if (succeededOrLog(errorCode)) {
-          result_->Success(true);
+        if (managerChannel.expired()) {
+          return;
         }
-        else {
-          result_->Error("0", "Cannot create WebViewEnvironment: " + getHRMessage(errorCode));
-          if (map_contains(webViewEnvironments, id)) {
-            webViewEnvironments.erase(id);
-          }
+        auto entry = webViewEnvironments.find(environment->id);
+        if (entry == webViewEnvironments.end() || entry->second != environment) {
+          reply->Error("0", "WebViewEnvironment was disposed during creation.");
+          return;
         }
+        if (failedAndLog(errorCode)) {
+          environment->channelDelegate->UnregisterMethodCallHandler();
+          webViewEnvironments.erase(entry);
+          reply->Error("0", "Cannot create WebViewEnvironment: " + getHRMessage(errorCode));
+          return;
+        }
+        reply->Success(make_fl_value(true));
       });
-    webViewEnvironments.insert({ id, std::move(webViewEnvironment) });
   }
 
   void WebViewEnvironmentManager::createOrGetDefaultWebViewEnvironment(const std::function<void(WebViewEnvironment*)> completionHandler)
@@ -119,6 +131,9 @@ namespace flutter_inappwebview_plugin
   WebViewEnvironmentManager::~WebViewEnvironmentManager()
   {
     debugLog("dealloc WebViewEnvironmentManager");
+    for (const auto& entry : webViewEnvironments) {
+      entry.second->channelDelegate->UnregisterMethodCallHandler();
+    }
     webViewEnvironments.clear();
     plugin = nullptr;
     defaultEnvironment_ = nullptr;

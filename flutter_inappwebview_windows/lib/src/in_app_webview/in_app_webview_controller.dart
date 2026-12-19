@@ -191,7 +191,12 @@ class WindowsInAppWebViewController extends PlatformInAppWebViewController
     }
   }
 
+  // Static documents carry private host calls in JS arguments, titles and events.
+  late final bool _staticDocument =
+      webviewParams?.initialSettings?.toMap()['staticDocument'] == true;
+
   _debugLog(String method, dynamic args) {
+    if (_staticDocument) return;
     debugLog(
       className: this.runtimeType.toString(),
       name: _inAppBrowser == null
@@ -2055,6 +2060,14 @@ class WindowsInAppWebViewController extends PlatformInAppWebViewController
             }
             return jsonEncode(jsHandlerResult);
           } catch (error, stacktrace) {
+            // Static documents may carry private host data. Do not copy a
+            // handler's exception into debug output or the JavaScript reply.
+            if (_staticDocument) {
+              throw PlatformException(
+                code: 'static_document_handler_failed',
+                message: 'The static document handler failed.',
+              );
+            }
             developer.log(
               error.toString() + '\n' + stacktrace.toString(),
               name: 'JavaScript Handler "$handlerName"',

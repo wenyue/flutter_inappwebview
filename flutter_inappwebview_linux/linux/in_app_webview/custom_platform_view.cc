@@ -214,6 +214,11 @@ void CustomPlatformView::HandleMethodCall(FlMethodChannel* channel, FlMethodCall
 }
 
 void CustomPlatformView::HandleMethodCallImpl(FlMethodCall* method_call) {
+  if (webview_ && webview_->IsStaticDocumentClosed()) {
+    // Input and geometry messages can race a terminal close before unmount.
+    fl_method_call_respond_success(method_call, nullptr, nullptr);
+    return;
+  }
   const gchar* method = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);
 

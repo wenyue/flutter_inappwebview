@@ -23,6 +23,7 @@ namespace flutter_inappwebview_plugin
     bool isInspectable = true;
     bool disableContextMenu = false;
     bool incognito = false;
+    bool staticDocument = false;
     std::optional<std::vector<std::string>> javaScriptHandlersOriginAllowList = std::optional<std::vector<std::string>>{};
     bool javaScriptHandlersForMainFrameOnly = false;
     bool javaScriptBridgeEnabled = true;

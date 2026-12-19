@@ -50,6 +50,9 @@ public class InAppWebViewManager extends ChannelDelegateImpl {
   @Override
   public void onMethodCall(@NonNull MethodCall call, @NonNull final MethodChannel.Result result) {
     switch (call.method) {
+      case "getStaticDocumentSupport":
+        result.success(plugin == null ? null : StaticDocumentView.support(plugin.applicationContext));
+        break;
       case "getDefaultUserAgent":
         if (plugin != null) {
           result.success(WebSettings.getDefaultUserAgent(plugin.applicationContext));

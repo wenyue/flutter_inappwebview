@@ -6,6 +6,7 @@
 #include "../flutter_inappwebview_linux_plugin_private.h"
 #include "../plugin_instance.h"
 #include "../plugin_scripts_js/javascript_bridge_js.h"
+#include "../static_document/static_document.h"
 #include "../types/context_menu.h"
 #include "../utils/flutter.h"
 #include "../utils/log.h"
@@ -63,6 +64,12 @@ void InAppWebViewManager::HandleMethodCall(FlMethodChannel* channel, FlMethodCal
 
 void InAppWebViewManager::HandleMethodCallImpl(FlMethodCall* method_call) {
   const gchar* method = fl_method_call_get_name(method_call);
+
+  if (strcmp(method, "getStaticDocumentSupport") == 0) {
+    g_autoptr(FlValue) result = InAppWebView::StaticDocumentSupport();
+    fl_method_call_respond_success(method_call, result, nullptr);
+    return;
+  }
 
   if (strcmp(method, "createInAppWebView") == 0) {
     CreateInAppWebView(method_call);
@@ -158,6 +165,22 @@ void InAppWebViewManager::CreateInAppWebView(FlMethodCall* method_call) {
     return;
   }
 
+  FlValue* initial_settings = fl_value_lookup_string(args, "initialSettings");
+  const bool is_static_document = get_fl_map_value<bool>(initial_settings, "staticDocument", false);
+  auto webViewEnvironmentIdOpt = get_optional_fl_map_value<std::string>(args, "webViewEnvironmentId");
+  // Check the raw IDs before taking any cached view or resolving an environment.
+  // Even a missing environment must not silently fall back to a different context.
+  if (is_static_document &&
+      (fl_map_contains_not_null(args, "headlessWebViewId") ||
+       fl_map_contains_not_null(args, "keepAliveId") ||
+       fl_map_contains_not_null(args, "windowId") ||
+       (fl_map_contains_not_null(args, "webViewEnvironmentId") &&
+        (!webViewEnvironmentIdOpt || !webViewEnvironmentIdOpt->empty())))) {
+    fl_method_call_respond_error(method_call, "INVALID_ARGUMENTS",
+                                 "Static document requires a fresh isolated view", nullptr, nullptr);
+    return;
+  }
+
   std::string keepAliveId;
   auto keepAliveIdOpt = get_optional_fl_map_value<std::string>(args, "keepAliveId");
   if (keepAliveIdOpt.has_value()) {
@@ -183,7 +206,6 @@ void InAppWebViewManager::CreateInAppWebView(FlMethodCall* method_call) {
   params.flView = fl_view_;  // Pass the cached FlView for focus restoration
   params.manager = this;  // Pass manager for multi-window support
 
-  FlValue* initial_settings = fl_value_lookup_string(args, "initialSettings");
   if (initial_settings != nullptr && fl_value_get_type(initial_settings) == FL_VALUE_TYPE_MAP) {
     params.initialSettings = std::make_shared<InAppWebViewSettings>(initial_settings);
   } else {
@@ -225,7 +247,6 @@ void InAppWebViewManager::CreateInAppWebView(FlMethodCall* method_call) {
     }
   }
 
-  auto webViewEnvironmentIdOpt = get_optional_fl_map_value<std::string>(args, "webViewEnvironmentId");
   if (webViewEnvironmentIdOpt.has_value() && !webViewEnvironmentIdOpt->empty()) {
     WebViewEnvironment* webViewEnv = plugin_ ? plugin_->webViewEnvironment : nullptr;
     WebKitWebContext* webContext = nullptr;
@@ -240,7 +261,25 @@ void InAppWebViewManager::CreateInAppWebView(FlMethodCall* method_call) {
     }
   }
 
+  g_autoptr(WebKitWebContext) private_context = nullptr;
+  if (is_static_document) {
+    private_context = static_document::StaticDocument::CreateContext();
+    if (!private_context || !params.initialSettings->incognito || params.initialUrlRequest ||
+        params.initialData || params.initialFile || !params.initialUserScripts.empty()) {
+      fl_method_call_respond_error(method_call, "INVALID_ARGUMENTS",
+                                   "Static document requires a fresh isolated view", nullptr, nullptr);
+      return;
+    }
+    params.webContext = private_context;
+    params.staticDocument = true;
+  }
   auto webview = std::make_shared<InAppWebView>(registrar_, messenger_, params.id, params);
+
+  if (is_static_document && !webview->webview()) {
+    fl_method_call_respond_error(method_call, "WEBVIEW_CREATION_FAILED",
+                                 "Failed to create isolated view", nullptr, nullptr);
+    return;
+  }
 
   auto platform_view =
       std::make_unique<CustomPlatformView>(messenger_, texture_registrar_, webview);

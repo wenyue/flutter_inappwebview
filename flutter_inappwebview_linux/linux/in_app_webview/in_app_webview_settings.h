@@ -161,6 +161,8 @@ class InAppWebViewSettings {
   explicit InAppWebViewSettings(FlValue* map);
   ~InAppWebViewSettings();
 
+  void enforceStaticDocumentPolicy();
+
   /**
    * Apply these settings to a WPE WebKitWebView.
    */

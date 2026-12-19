@@ -66,6 +66,7 @@
 #include "../credential_database.h"
 #include "../flutter_inappwebview_linux_plugin_private.h"
 #include "../plugin_instance.h"
+#include "../static_document/static_document.h"
 #include "../utils/flutter.h"
 #include "../utils/gl_context.h"
 #include "../utils/log.h"
@@ -250,6 +251,36 @@ InAppWebView::InAppWebView(FlPluginRegistrar* registrar, FlBinaryMessenger* mess
 
   InitWpeBackend();
   InitWebView(params);
+  if (params.staticDocument && !webview_) return;
+  if (params.staticDocument) {
+    settings_->enforceStaticDocumentPolicy();
+    static_document_ = std::make_shared<static_document::StaticDocument>(
+        webview_,
+        [this](const std::string& handler, const std::string& origin, const std::string& url,
+               const std::string& args, static_document::StaticDocument::Reply reply) {
+          if (!channel_delegate_) {
+            reply(std::nullopt);
+            return;
+          }
+          auto data = std::make_unique<JavaScriptHandlerFunctionData>(origin, url, true, args);
+          auto callback = std::make_unique<WebViewChannelDelegate::CallJsHandlerCallback>();
+          callback->defaultBehaviour = [reply](const std::optional<FlValue*>& response) {
+            if (response && *response && fl_value_get_type(*response) == FL_VALUE_TYPE_STRING) {
+              reply(fl_value_get_string(*response));
+            } else {
+              reply(std::nullopt);
+            }
+          };
+          callback->error = [reply](const std::string&, const std::string&) { reply(std::nullopt); };
+          channel_delegate_->onCallJsHandler(handler, std::move(data), std::move(callback));
+        },
+        [this]() {
+          if (!channel_delegate_) return;
+          auto request = std::make_shared<WebResourceRequest>(getUrl(), "GET", std::nullopt, true);
+          auto error = std::make_shared<WebResourceError>("Static document invalidated", -1);
+          channel_delegate_->onReceivedError(request, error);
+        });
+  }
   RegisterEventHandlers();
 
   // Set up monitor change handlers and initial refresh rate (like Cog browser does)
@@ -266,6 +297,7 @@ InAppWebView::InAppWebView(FlPluginRegistrar* registrar, FlBinaryMessenger* mess
 #endif
   }
 
+  if (params.staticDocument) return;
   RegisterCustomSchemes();
 
   // Apply content blockers if specified, then load initial content
@@ -357,6 +389,17 @@ void InAppWebView::AttachChannel(FlBinaryMessenger* messenger, const std::string
 
 InAppWebView::~InAppWebView() {
   debugLog("dealloc InAppWebView");
+
+#ifdef HAVE_WPE_PLATFORM
+  if (initial_resize_id_) g_source_remove(initial_resize_id_);
+#endif
+  if (frame_displayed_callback_id_) {
+    webkit_web_view_remove_frame_displayed_callback(webview_, frame_displayed_callback_id_);
+  }
+  if (static_document_) {
+    g_signal_handlers_disconnect_by_data(webview_, this);
+    static_document_.reset();
+  }
 
   CleanupMonitorChangeHandlers();
 
@@ -662,16 +705,17 @@ void InAppWebView::InitWebView(const InAppWebViewCreationParams& params) {
   }
   
   // Create WebKit settings
-  WebKitSettings* settings = webkit_settings_new();
+  g_autoptr(WebKitSettings) settings = webkit_settings_new();
   
   bool useIncognito = params.initialSettings && params.initialSettings->incognito;
-  WebKitNetworkSession* networkSession = nullptr;
+  g_autoptr(WebKitNetworkSession) networkSession = nullptr;
   
   if (useIncognito) {
     networkSession = webkit_network_session_new_ephemeral();
     debugLog("InAppWebView: Creating WebView with ephemeral (incognito) network session");
   }
   
+  if (params.staticDocument && !networkSession) return;
   WebKitWebContext* webContext = params.webContext;
   
   // Check if we're creating a related webview (for multi-window support)
@@ -710,13 +754,8 @@ void InAppWebView::InitWebView(const InAppWebViewCreationParams& params) {
         nullptr));
   }
   
-  g_object_unref(settings);
-  
   if (webview_ == nullptr) {
     errorLog("InAppWebView: Failed to create WebKitWebView with WPEPlatform");
-    if (networkSession != nullptr) {
-      g_object_unref(networkSession);
-    }
     return;
   }
   
@@ -901,13 +940,55 @@ void InAppWebView::InitWebView(const InAppWebViewCreationParams& params) {
   }
 }
 
+FlValue* InAppWebView::StaticDocumentSupport(const std::string& entry) {
+  if (!static_document::StaticDocument::Available() || !IsWpeWebKitAvailable()) {
+    return fl_value_new_null();
+  }
+  const std::string version = std::to_string(webkit_get_major_version()) + "." +
+      std::to_string(webkit_get_minor_version()) + "." + std::to_string(webkit_get_micro_version());
+  const std::vector<std::string> features = {"mainFrameBridge", "originBoundBridge",
+      "topLevelNavigationPolicy", "newWindowPolicy", "downloadPolicy", "isolatedStorage"};
+  FlValue* result = to_fl_map({{"protocol", make_fl_value(1)}, {"engine", make_fl_value("wpe")},
+                               {"version", make_fl_value(version)}, {"features", make_fl_value(features)}});
+  if (!entry.empty()) fl_value_set_string_take(result, "entryUrl", make_fl_value(entry));
+  return result;
+}
+
+void InAppWebView::PrepareStaticDocument(FlMethodCall* call) {
+  FlValue* args = fl_method_call_get_args(call);
+  if (!static_document_ || !args || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  auto entry = get_fl_map_value<std::string>(args, "entryUrl", "");
+  auto pending = std::shared_ptr<FlMethodCall>(FL_METHOD_CALL(g_object_ref(call)), g_object_unref);
+  static_document_->Prepare(
+      get_fl_map_value<std::string>(args, "origin", ""), entry,
+      get_fl_map_value<std::string>(args, "handlerName", ""),
+      get_fl_map_value<std::string>(args, "bootstrap", ""),
+      [pending, entry](bool ready) {
+        g_autoptr(FlValue) result = ready ? StaticDocumentSupport(entry) : fl_value_new_null();
+        fl_method_call_respond_success(pending.get(), result, nullptr);
+      });
+}
+
+bool InAppWebView::CloseStaticDocument() {
+  if (!static_document_) return false;
+  static_document_->Close();
+  return true;
+}
+
+bool InAppWebView::IsStaticDocumentClosed() const {
+  return static_document_ && static_document_->IsClosed();
+}
+
 void InAppWebView::RegisterEventHandlers() {
   if (webview_ == nullptr) {
     return;
   }
 
   // Set up the script message handler callback
-  if (user_content_controller_) {
+  if (user_content_controller_ && !static_document_) {
     // Set up handler callback for the callHandler message handler
     // The registration is done via messageHandlerNames in plugin scripts (javascript_bridge_js.h)
     // This uses the with_reply API for proper Promise resolution in iframes
@@ -947,14 +1028,14 @@ void InAppWebView::RegisterEventHandlers() {
   // Connect to download-started signal on NetworkSession (WPE WebKit 2.40+ API)
   // Note: In WPE WebKit, download-started is on NetworkSession, not WebView
   WebKitNetworkSession* network_session = webkit_web_view_get_network_session(webview_);
-  if (network_session != nullptr) {
+  if (network_session != nullptr && !static_document_) {
     download_started_handler_id_ = g_signal_connect(network_session, "download-started", G_CALLBACK(OnDownloadStarted), this);
   }
 
   // Connect to back-forward-list changed signal for navigation state updates
   // This enables InAppBrowser back/forward button state tracking
   WebKitBackForwardList* bfList = webkit_web_view_get_back_forward_list(webview_);
-  if (bfList != nullptr) {
+  if (bfList != nullptr && !static_document_) {
     g_signal_connect(bfList, "changed", G_CALLBACK(OnBackForwardListChanged), this);
   }
 
@@ -968,7 +1049,7 @@ void InAppWebView::RegisterEventHandlers() {
   g_signal_connect(webview_, "notify::microphone-capture-state",
                    G_CALLBACK(OnNotifyMicrophoneCaptureState), this);
 
-  webkit_web_view_add_frame_displayed_callback(
+  frame_displayed_callback_id_ = webkit_web_view_add_frame_displayed_callback(
       webview_,
       [](WebKitWebView*, gpointer data) {
         auto* self = static_cast<InAppWebView*>(data);
@@ -2701,6 +2782,7 @@ FlValue* InAppWebView::getSettings() const {
 void InAppWebView::setSettings(const std::shared_ptr<InAppWebViewSettings> newSettings,
                                FlValue* newSettingsMap) {
   if (newSettings && webview_) {
+    if (static_document_) newSettings->enforceStaticDocumentPolicy();
     // Check if contentBlockers changed
     FlValue* newContentBlockers = newSettings->contentBlockers;
 
@@ -3364,6 +3446,10 @@ void InAppWebView::SendKeyEvent(int type, int64_t keyCode, int scanCode, int mod
   const bool isKeyDown = (type == 0);
 
   if (isCtrl && isKeyDown && webview_ != nullptr) {
+    // Static documents have no grant to exchange data with the GTK clipboard.
+    if (static_document_ && (keyCode == 'c' || keyCode == 'x' || keyCode == 'v')) {
+      return;
+    }
     // Check for clipboard and common editing shortcuts
     // keyCode is XKB keysym, lowercase letters are 0x61-0x7a
     switch (keyCode) {
@@ -3710,22 +3796,14 @@ void InAppWebView::SetOnFrameAvailable(std::function<void()> callback) {
   //
   // We use g_idle_add to defer this slightly, ensuring the texture registration
   // is complete before we trigger the new frame.
-  if (on_frame_available_ && wpe_toplevel_ != nullptr) {
-    WPEToplevel* toplevel = wpe_toplevel_;
-    int w = width_;
-    int h = height_;
-    g_idle_add_full(G_PRIORITY_HIGH, [](gpointer user_data) -> gboolean {
-      auto* data = static_cast<std::tuple<WPEToplevel*, int, int>*>(user_data);
-      WPEToplevel* tl = std::get<0>(*data);
-      int width = std::get<1>(*data);
-      int height = std::get<2>(*data);
-      // Trigger a resize to force WPE to render a new frame
-      if (tl != nullptr) {
-        wpe_toplevel_resize(tl, width, height);
-      }
-      delete data;
+  if (on_frame_available_ && wpe_toplevel_ && !initial_resize_id_) {
+    // The toplevel is borrowed. Cancel this source before tearing down the view.
+    initial_resize_id_ = g_idle_add_full(G_PRIORITY_HIGH, [](gpointer user_data) -> gboolean {
+      auto* self = static_cast<InAppWebView*>(user_data);
+      self->initial_resize_id_ = 0;
+      wpe_toplevel_resize(self->wpe_toplevel_, self->width_, self->height_);
       return G_SOURCE_REMOVE;
-    }, new std::tuple<WPEToplevel*, int, int>(toplevel, w, h), nullptr);
+    }, this, nullptr);
   }
 #endif
 }
@@ -3766,7 +3844,7 @@ void InAppWebView::OnLoadChanged(WebKitWebView* web_view, WebKitLoadEvent load_e
   auto* self = static_cast<InAppWebView*>(user_data);
   
   // Check if WebView is still valid (WebProcess may have crashed)
-  if (!WEBKIT_IS_WEB_VIEW(web_view)) {
+  if (self->IsStaticDocumentClosed() || !WEBKIT_IS_WEB_VIEW(web_view)) {
     return;
   }
   
@@ -4023,6 +4101,9 @@ gboolean InAppWebView::OnLoadFailed(WebKitWebView* web_view, WebKitLoadEvent loa
   
   if (self->channel_delegate_ == nullptr)
     return FALSE;
+
+  // Intentional termination can also cancel an outstanding main-frame load.
+  if (self->IsStaticDocumentClosed()) return TRUE;
 
   // Create WebResourceRequest for the failing URL
   auto request = std::make_shared<WebResourceRequest>(
@@ -6657,6 +6738,8 @@ void InAppWebView::OnWebProcessTerminated(WebKitWebView* web_view,
                                           WebKitWebProcessTerminationReason reason,
                                           gpointer user_data) {
   auto* self = static_cast<InAppWebView*>(user_data);
+
+  if (self->static_document_ && reason == WEBKIT_WEB_PROCESS_TERMINATED_BY_API) return;
 
   // Determine if this was a crash or a kill
   // - WEBKIT_WEB_PROCESS_CRASHED: The web process crashed -> didCrash = true

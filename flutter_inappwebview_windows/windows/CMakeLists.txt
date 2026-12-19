@@ -211,6 +211,7 @@ list(APPEND PLUGIN_SOURCES
   "web_message/web_message_listener.h"
   "web_message/web_message_listener_channel_delegate.cpp"
   "web_message/web_message_listener_channel_delegate.h"
+  "webview_environment/controller_usage.h"
   "webview_environment/webview_environment_settings.cpp"
   "webview_environment/webview_environment_settings.h"
   "webview_environment/webview_environment.cpp"
@@ -223,6 +224,9 @@ list(APPEND PLUGIN_SOURCES
   "in_app_webview/user_content_controller.h"
   "in_app_webview/in_app_webview_settings.cpp"
   "in_app_webview/in_app_webview_settings.h"
+  "in_app_webview/static_document.cpp"
+  "in_app_webview/static_document.h"
+  "in_app_webview/static_document_policy.h"
   "in_app_webview/in_app_webview.cpp"
   "in_app_webview/in_app_webview.h"
   "in_app_webview/in_app_webview_manager.cpp"
@@ -332,6 +336,9 @@ set(flutter_inappwebview_windows_bundled_libraries
 if (${include_${PROJECT_NAME}_tests})
 set(TEST_RUNNER "${PROJECT_NAME}_test")
 enable_testing()
+add_executable(static_document_policy_test test/static_document_policy_test.cpp)
+target_compile_features(static_document_policy_test PRIVATE cxx_std_17)
+add_test(NAME static_document_policy COMMAND static_document_policy_test)
 
 # Add the Google Test dependency.
 include(FetchContent)
