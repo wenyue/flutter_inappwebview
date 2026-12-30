@@ -134,6 +134,27 @@ class WpeSdkConfigureTest(unittest.TestCase):
         self.assertEqual((self.root / "plugin/bundle").read_text(), "")
         self.assertFalse((self.sdk / "ready").exists())
 
+    def test_switching_to_fixed_runtime_requires_fresh_build(self) -> None:
+        first = self.configure()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        result = subprocess.run(
+            ["cmake", "-S", self.project, "-B", self.root / "build",
+             f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={self.sdk}"],
+            env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WPE SDK selection changed", result.stderr)
+
+    def test_registration_rejects_external_prefix_option(self) -> None:
+        for value in ("", str(self.sdk)):
+            with self.subTest(prefix=value):
+                result = subprocess.run(
+                    ["cmake", "-S", MODULE.parent / "prepare_wpe", "-B", self.root / "prepare",
+                     f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={value}"],
+                    env={**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)}, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("prepare_wpe does not accept", result.stderr)
+                self.assertFalse((self.sdk / "ready").exists())
+
     def test_explicit_prefix_cannot_borrow_system_webkit(self):
         (self.pc / "wpe-webkit-2.0.pc").rename(self.empty / "wpe-webkit-2.0.pc")
         result = subprocess.run(
