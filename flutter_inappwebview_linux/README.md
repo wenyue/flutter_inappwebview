@@ -11,3 +11,9 @@ so you do not need to add it to your `pubspec.yaml`.
 
 However, if you `import` this package to use any of its APIs directly, you
 should add it to your `pubspec.yaml` as usual.
+
+## Linux native SDK
+
+A compatible WPE WebKit development SDK (2.50 or newer) is required.
+See [WPE backend setup](WPE_BACKEND.md) for supported SDK discovery,
+explicit dependency preparation, and backend selection.
