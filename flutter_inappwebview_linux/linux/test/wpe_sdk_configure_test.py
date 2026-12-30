@@ -1,6 +1,7 @@
 """Offline configure/link tests for the Linux plugin's WPE SDK contract."""
 
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -38,7 +39,8 @@ class WpeSdkConfigureTest(unittest.TestCase):
             'file(WRITE "${CMAKE_BINARY_DIR}/bundle" "${INAPPWEBVIEW_WPE_BUNDLE}")\n',
             encoding="utf-8",
         )
-        self.env = {**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(self.pc)}
+        self.env = {**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(self.pc),
+                    "XDG_DATA_HOME": str(self.root / "data"), "HOME": str(self.root / "home")}
         self.prepare_sdk()
 
     def package(self, name, library, version):
@@ -205,6 +207,124 @@ class WpeSdkConfigureTest(unittest.TestCase):
         fresh = self.configure("fresh")
         self.assertEqual(fresh.returncode, 0, fresh.stderr)
         self.assertEqual(self.backend("fresh"), "fdo")
+
+    def create_owned_sdk(self, **kwargs):
+        info = platform.freedesktop_os_release()
+        if (info.get("ID") != "ubuntu" or info.get("VERSION_ID") not in ("22.04", "24.04")
+                or platform.machine() != "x86_64"):
+            self.skipTest("Owned SDK fixture is for native Ubuntu 22.04/24.04 x86_64")
+        self.sdk = (Path(self.env["XDG_DATA_HOME"]) / "flutter_inappwebview/wpe"
+                    / f"ubuntu-{info['VERSION_ID']}/x86_64/2.54.5")
+        self.lib = self.sdk / "lib"
+        self.pc = self.lib / "pkgconfig"
+        self.headers = self.sdk / "include/wpe"
+        self.pc.mkdir(parents=True)
+        (self.headers / "headless").mkdir(parents=True)
+        self.prepare_sdk(**kwargs)
+        return self.sdk
+
+    def prepare_owned(self, build="prepare"):
+        return subprocess.run(
+            ["cmake", "-S", MODULE.parent / "prepare_wpe", "-B", self.root / build],
+            env=self.env, capture_output=True, text=True)
+
+    def test_owned_sdk_registered_then_found_in_new_configure(self):
+        self.prepare_sdk(version="2.36.0")
+        owned = self.create_owned_sdk()
+        before = self.configure("before")
+        self.assertNotEqual(before.returncode, 0)
+        self.assertFalse((owned / "ready").exists())
+        prepared = self.prepare_owned()
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertIn(str(owned), (owned / "ready").read_text())
+        result = self.configure("managed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(str(owned / "lib/libWPEWebKit-2.0.so.1.0"),
+                      (self.root / "managed/bundle").read_text())
+        self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
+        absent = self.configure("absent")
+        self.assertEqual(absent.returncode, 0, absent.stderr)
+
+    def test_compatible_standard_sdk_still_has_priority(self):
+        standard = self.sdk
+        owned = self.create_owned_sdk()
+        result = self.prepare_owned()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.configure()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        bundle = (self.root / "build/bundle").read_text()
+        self.assertIn(str(standard / "lib/libWPEWebKit-2.0.so.1.0"), bundle)
+        self.assertNotIn(str(owned), bundle)
+
+    def test_failed_prepare_does_not_register(self):
+        self.create_owned_sdk(theme=False)
+        result = self.prepare_owned()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.sdk / "ready").exists())
+
+    def test_wrong_record_and_mixed_sdk_are_not_accepted(self):
+        self.prepare_sdk(version="2.36.0")
+        self.create_owned_sdk()
+        prepared = self.prepare_owned()
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        record = self.sdk / "ready"
+        valid = record.read_text()
+        record.write_text("wrong")
+        wrong = self.configure("wrong")
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("record is invalid", wrong.stderr)
+        record.write_text(valid)
+        (self.pc / "wpe-1.0.pc").unlink()
+        mixed = self.configure("mixed")
+        self.assertNotEqual(mixed.returncode, 0)
+        self.assertIn("outside its fixed prefix", mixed.stderr)
+
+    def test_cross_configuration_never_selects_native_owned_sdk(self):
+        self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
+        self.create_owned_sdk()
+        prepared = self.prepare_owned()
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        result = subprocess.run(
+            ["cmake", "-S", self.project, "-B", self.root / "cross",
+             "-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_SYSTEM_PROCESSOR=aarch64"],
+            env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("WPE WebKit development files were not found", result.stderr)
+
+    def test_invalid_visible_standard_metadata_does_not_select_owned_sdk(self):
+        with (self.pc / "wpe-webkit-2.0.pc").open("a") as metadata:
+            metadata.write("Requires: missing-fixture-package-xyz\n")
+        self.create_owned_sdk()
+        prepared = self.prepare_owned()
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.reject("Cannot determine the standard WPE SDK metadata")
+
+    def test_unresolved_cmake_prefix_metadata_does_not_select_owned_sdk(self):
+        standard_prefix = self.sdk
+        with (self.pc / "wpe-webkit-2.0.pc").open("a") as metadata:
+            metadata.write("Requires: missing-fixture-package-xyz\n")
+        self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
+        self.create_owned_sdk()
+        prepared = self.prepare_owned()
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        for channel in ("cmake", "environment"):
+            with self.subTest(channel=channel):
+                env = self.env.copy()
+                arguments = ["cmake", "-S", self.project, "-B", self.root / channel]
+                if channel == "cmake":
+                    arguments.append(f"-DCMAKE_PREFIX_PATH={standard_prefix}")
+                else:
+                    env["CMAKE_PREFIX_PATH"] = str(standard_prefix)
+                result = subprocess.run(arguments, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("Cannot determine the standard WPE SDK metadata", result.stderr)
+
+    def test_compatible_but_broken_standard_never_falls_back(self):
+        self.prepare_sdk(theme=False)
+        self.create_owned_sdk()
+        prepared = self.prepare_owned()
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.reject("missing a required compile/link API")
 
     def test_missing_sdk_reports_preparation_required(self):
         result = self.configure(env={**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)})

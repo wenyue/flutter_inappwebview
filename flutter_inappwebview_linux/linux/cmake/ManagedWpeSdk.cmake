@@ -1,0 +1,55 @@
+# A local readiness record is a successful link check, not an SDK distribution
+# or a trust certificate. Never prepare, copy or install an SDK at configure.
+function(inappwebview_managed_prefix result)
+  set(${result} "" PARENT_SCOPE)
+  if(NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING OR
+     NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64" OR
+     NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" OR
+     CMAKE_SYSROOT OR NOT "$ENV{PKG_CONFIG_SYSROOT_DIR}" STREQUAL "" OR
+     NOT EXISTS "/etc/os-release")
+    return()
+  endif()
+  file(STRINGS "/etc/os-release" host_id REGEX "^ID=ubuntu$")
+  file(STRINGS "/etc/os-release" host_version REGEX "^VERSION_ID=\"?(22[.]04|24[.]04)\"?$")
+  if(NOT host_id OR NOT host_version)
+    return()
+  endif()
+  string(REGEX REPLACE "^VERSION_ID=\"?([0-9.]+)\"?$" "\\1" version "${host_version}")
+  set(data_home "$ENV{XDG_DATA_HOME}")
+  if(NOT IS_ABSOLUTE "${data_home}")
+    if(NOT IS_ABSOLUTE "$ENV{HOME}")
+      return()
+    endif()
+    set(data_home "$ENV{HOME}/.local/share")
+  endif()
+  if(data_home MATCHES "[;:\r\n]")
+    return()
+  endif()
+  get_filename_component(data_home "${data_home}" ABSOLUTE)
+  # No symlink relocation of a versioned prefix: WebKit embeds helper paths.
+  set(prefix "${data_home}/flutter_inappwebview/wpe/ubuntu-${version}/x86_64/2.54.5")
+  if(EXISTS "${prefix}")
+    get_filename_component(real "${prefix}" REALPATH)
+    if(NOT real STREQUAL prefix OR NOT IS_DIRECTORY "${prefix}")
+      return()
+    endif()
+  endif()
+  set(${result} "${prefix}" PARENT_SCOPE)
+endfunction()
+
+function(inappwebview_managed_record result prefix)
+  set(${result} "wpe-config-link-v1\nprefix=${prefix}\nwebkit=2.54.5\n" PARENT_SCOPE)
+endfunction()
+
+function(inappwebview_managed_contains path)
+  get_filename_component(real "${path}" REALPATH)
+  string(FIND "${real}" "${inappwebview_owned_prefix}/" prefix_position)
+  if(NOT IS_ABSOLUTE "${path}" OR NOT EXISTS "${path}" OR NOT prefix_position EQUAL 0)
+    message(FATAL_ERROR "Prepared WPE SDK resolves outside its fixed prefix: ${path}")
+  endif()
+endfunction()
+
+function(inappwebview_managed_package module)
+  pkg_get_variable(pcdir "${module}" pcfiledir)
+  inappwebview_managed_contains("${pcdir}")
+endfunction()

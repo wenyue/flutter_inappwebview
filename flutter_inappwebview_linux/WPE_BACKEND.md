@@ -323,9 +323,21 @@ certification for those systems. A host owner must prepare the supported build
 dependencies separately.
 
 Choose a new, user-owned absolute prefix for the host's distribution,
-architecture and compiler. Keep the prefix fixed: WebKit embeds the installed
-helper-process path. Reuse only the same verified SDK and host ABI, never a
-moved or partly compiled directory. Limit the initial compile to two jobs;
+architecture and compiler. For the plugin's optional automatic local discovery,
+native Ubuntu 22.04/24.04 x86_64 uses the following fixed location (the actual
+directory is not created by the plugin):
+
+```bash
+# Set only during explicit SDK preparation; a later Flutter shell need not source it.
+case "${XDG_DATA_HOME:-}" in /*) DATA_HOME="$XDG_DATA_HOME";; *) DATA_HOME="$HOME/.local/share";; esac
+# Select the actual host version (22.04 or 24.04) and do not relocate this directory.
+WPE_PREFIX="$DATA_HOME/flutter_inappwebview/wpe/ubuntu-24.04/x86_64/2.54.5"
+```
+
+Use the corresponding 22.04 path on Ubuntu 22.04. This optional mechanism does
+not claim compatibility across distributions, architectures or cross-toolchains.
+Keep the prefix fixed: WebKit embeds the installed helper-process path.
+Reuse only the same verified SDK and host ABI, never a moved or partly compiled directory. Limit the initial compile to two jobs;
 do not run it automatically from an application configure.
 
 These example release versions are pinned for reproducibility, not an automatic
@@ -377,10 +389,42 @@ If using the older FDO backend instead, prepare its verified source separately
 against the same fixed prefix and follow the upstream release compatibility
 table and Meson build instructions. Do not symlink an unrelated system library
 into this SDK. Once prepared, configure the plugin or its consumer with ordinary
-pkg-config or CMake prefix discovery; no system-wide library cache change is
-needed. Actual cold and warm builds and a normal WebView runtime check are
-still required before publishing or recommending a prebuilt SDK for a
+pkg-config or CMake prefix discovery, or use the optional local registration
+below. No system-wide library cache change is needed. Actual cold and warm
+builds and a normal WebView runtime check are still required before publishing or recommending a prebuilt SDK for a
 particular host.
+
+#### Register a prepared local SDK (optional)
+
+A compatible standard pkg-config/CMake SDK remains the first choice. Only if
+that SDK is absent or explicitly older than 2.50 does the plugin consider the
+fixed local location above. A broken compatible SDK is an error, not a reason
+to switch automatically. If explicit CMake search prefixes are enabled and the
+standard metadata cannot be resolved, configuration also stops: a narrower
+pkg-config enumeration cannot prove absence in that broader search context.
+Correct the explicit SDK search configuration before retrying. The local prefix must already contain the SDK
+prepared from verified sources or another trusted compatible supply; this
+project does not currently publish such a binary SDK.
+
+From the Linux plugin package directory, run the following explicit, separate
+configuration with an unused developer-owned build directory:
+
+```bash
+cmake -S linux/cmake/prepare_wpe -B /path/to/unused-wpe-check-build
+```
+
+It performs the plugin's ordinary compile/link checks against the fixed WPE
+2.54.5 prefix, using existing tools and host dependencies. It does not fetch
+sources, build WebKit, install packages, edit shell startup or create the SDK
+directory. Only successful checks write a small plain-data `ready` record
+atomically inside the fixed prefix. It records local configuration/link
+success, not source authentication, integrity of all files, runtime helpers
+or cold-machine compatibility. On every later plugin configuration the
+normal package, version, link and exact library checks still run; mismatched,
+relocated or unregistered SDKs are not automatically repaired. A new shell
+can then discover the registered SDK without exports or a change to the
+embedding application. To use a different supported SDK explicitly, use
+ordinary pkg-config/CMake discovery in a fresh build directory.
 
 #### Verify Installation
 
