@@ -36,6 +36,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
             "else()\n"
             '  file(WRITE "${CMAKE_BINARY_DIR}/backend" "fdo")\n'
             "endif()\n"
+            'file(WRITE "${CMAKE_BINARY_DIR}/dirs" "${INAPPWEBVIEW_WPE_LIBRARY_DIRS}")\n'
             'file(WRITE "${CMAKE_BINARY_DIR}/bundle" "${INAPPWEBVIEW_WPE_BUNDLE}")\n',
             encoding="utf-8",
         )
@@ -119,6 +120,29 @@ class WpeSdkConfigureTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(message, " ".join(result.stderr.split()))
 
+    def test_fixed_prefix_probe_matches_plugin_selection(self):
+        env = {**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)}
+        for source, name in ((MODULE.parent / "check_wpe", "check"), (self.project, "plugin")):
+            result = subprocess.run(
+                ["cmake", "-S", source, "-B", self.root / name,
+                 f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={self.sdk}"],
+                env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "check/selection").read_text().splitlines(),
+                         ["wpe-webkit-2.0", "2.54.5", str(self.lib)])
+        self.assertEqual((self.root / "plugin/dirs").read_text(), str(self.lib))
+        self.assertEqual((self.root / "plugin/bundle").read_text(), "")
+        self.assertFalse((self.sdk / "ready").exists())
+
+    def test_explicit_prefix_cannot_borrow_system_webkit(self):
+        (self.pc / "wpe-webkit-2.0.pc").rename(self.empty / "wpe-webkit-2.0.pc")
+        result = subprocess.run(
+            ["cmake", "-S", MODULE.parent / "check_wpe", "-B", self.root / "check",
+             f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={self.sdk}"],
+            env={**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)}, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No WPE WebKit development files", result.stderr)
+
     def test_native_checks_ignore_and_preserve_caller_check_state(self):
         project = self.project / "CMakeLists.txt"
         original = project.read_text()
@@ -191,7 +215,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
     def test_incompatible_first_abi_is_not_bypassed(self):
         self.prepare_sdk(version="2.48.0")
         self.package("wpe-webkit-1.1", "WPEWebKit-2.0", "2.54.5")
-        self.reject("WPE WebKit 2.50 or newer is required")
+        self.reject("WPE WebKit 2.50.0 or newer is required")
 
     def test_switching_sdk_requires_fresh_build_directory(self):
         first = self.configure()

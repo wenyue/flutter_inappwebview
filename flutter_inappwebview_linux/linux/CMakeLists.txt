@@ -181,13 +181,23 @@ set_target_properties(${PLUGIN_NAME} PROPERTIES
   CXX_VISIBILITY_PRESET hidden)
 target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
 
-# Set RPATH so the plugin loads bundled WPE libraries from the same directory.
-# $ORIGIN refers to the directory containing the plugin shared library.
-# This eliminates the need for LD_LIBRARY_PATH or launcher scripts.
+# A fixed-prefix deployment installs the whole runtime there, including
+# WebKit's subprocesses. Avoid a second copy of its libraries in Flutter.
+set(wpe_runtime_path "$ORIGIN")
+set(wpe_extension_path "$ORIGIN/..")
+if(FLUTTER_INAPPWEBVIEW_WPE_PREFIX)
+  set(wpe_runtime_path "${INAPPWEBVIEW_WPE_LIBRARY_DIRS}")
+  set(wpe_extension_path "${wpe_runtime_path}")
+endif()
 set_target_properties(${PLUGIN_NAME} PROPERTIES
-  INSTALL_RPATH "$ORIGIN"
-  BUILD_RPATH "$ORIGIN"
+  INSTALL_RPATH "${wpe_runtime_path}"
   BUILD_WITH_INSTALL_RPATH TRUE)
+
+# The runner links before Flutter copies bundled libraries into place.
+foreach(dir IN LISTS INAPPWEBVIEW_WPE_LIBRARY_DIRS)
+  set_property(TARGET ${PLUGIN_NAME} APPEND PROPERTY INTERFACE_LINK_OPTIONS
+    "LINKER:-rpath-link,${dir}")
+endforeach()
 
 # Source include directories and library dependencies
 target_include_directories(${PLUGIN_NAME} INTERFACE
@@ -212,7 +222,7 @@ if(INAPPWEBVIEW_WPE_EXTENSION)
     static_document/web_process_extension.cc)
   target_link_libraries(flutter_inappwebview_static_document PRIVATE PkgConfig::INAPPWEBVIEW_WPE_PC_EXTENSION)
   set_target_properties(flutter_inappwebview_static_document PROPERTIES
-    OUTPUT_NAME static_document CXX_VISIBILITY_PRESET hidden INSTALL_RPATH "$ORIGIN/.."
+    OUTPUT_NAME static_document CXX_VISIBILITY_PRESET hidden INSTALL_RPATH "${wpe_extension_path}"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib/flutter_inappwebview_static_document")
   add_dependencies(${PLUGIN_NAME} flutter_inappwebview_static_document)
   target_compile_definitions(${PLUGIN_NAME} PRIVATE HAVE_WPE_STATIC_DOCUMENT=1)

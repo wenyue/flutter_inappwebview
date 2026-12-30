@@ -1,6 +1,11 @@
 # Native WPE discovery, compile/link checks and the bundle must agree on
 # exactly the same pkg-config targets. This module never prepares a host SDK.
 find_package(PkgConfig REQUIRED)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_LIST_DIR}/wpe-requirements")
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/wpe-requirements" wpe_modules)
+list(GET wpe_modules 0 wpe_minimum)
+list(REMOVE_AT wpe_modules 0)
 
 # FindPkgConfig and CheckCXXSourceCompiles cache results across configurations.
 # Only refresh this plugin's own names, never a consumer's build state.
@@ -30,9 +35,17 @@ endfunction()
 # compile/link failure. Only an absent or clearly old SDK can use the local one.
 include("${CMAKE_CURRENT_LIST_DIR}/ManagedWpeSdk.cmake")
 set(inappwebview_owned_prefix "")
-if(NOT inappwebview_prepare_owned_sdk)
+if(FLUTTER_INAPPWEBVIEW_WPE_PREFIX)
+  set(inappwebview_owned_prefix "${FLUTTER_INAPPWEBVIEW_WPE_PREFIX}")
+  get_filename_component(resolved "${inappwebview_owned_prefix}" REALPATH)
+  if(NOT IS_ABSOLUTE "${inappwebview_owned_prefix}" OR NOT IS_DIRECTORY "${resolved}" OR
+     NOT resolved STREQUAL inappwebview_owned_prefix OR resolved STREQUAL "/" OR
+     resolved MATCHES "[;:\r\n]" OR inappwebview_prepare_owned_sdk)
+    message(FATAL_ERROR "Invalid WPE SDK prefix: ${inappwebview_owned_prefix}")
+  endif()
+elseif(NOT inappwebview_prepare_owned_sdk)
   pkg_search_module(INAPPWEBVIEW_WPE_PC_CANDIDATE QUIET
-    wpe-webkit-2.0 wpe-webkit-1.1 wpe-webkit-1.0)
+    ${wpe_modules})
   if(NOT INAPPWEBVIEW_WPE_PC_CANDIDATE_FOUND)
     # FindPkgConfig also searches directories under these CMake prefixes.
     # Its effective expanded path is not a public API (including CMake 3.10).
@@ -58,9 +71,10 @@ if(NOT inappwebview_prepare_owned_sdk)
     message(FATAL_ERROR "Cannot determine the standard WPE SDK version. See WPE_BACKEND.md.")
   endif()
 endif()
-if(inappwebview_prepare_owned_sdk OR
+if(NOT DEFINED FLUTTER_INAPPWEBVIEW_WPE_PREFIX AND
+   (inappwebview_prepare_owned_sdk OR
    NOT INAPPWEBVIEW_WPE_PC_CANDIDATE_FOUND OR
-   INAPPWEBVIEW_WPE_PC_CANDIDATE_VERSION VERSION_LESS "2.50")
+   INAPPWEBVIEW_WPE_PC_CANDIDATE_VERSION VERSION_LESS "${wpe_minimum}"))
   inappwebview_managed_prefix(candidate_prefix)
   if(candidate_prefix)
     inappwebview_managed_record(expected_record "${candidate_prefix}")
@@ -82,13 +96,23 @@ if(inappwebview_prepare_owned_sdk OR
 endif()
 
 if(inappwebview_owned_prefix)
-  inappwebview_managed_contains("${inappwebview_owned_prefix}/lib/pkgconfig")
   set(wpe_pc_path_defined OFF)
   if(DEFINED ENV{PKG_CONFIG_PATH})
     set(wpe_pc_path_defined ON)
   endif()
   set(wpe_original_pc_path "$ENV{PKG_CONFIG_PATH}")
-  set(wpe_pc_path "${inappwebview_owned_prefix}/lib/pkgconfig")
+  set(wpe_pc_dirs "")
+  foreach(subdir lib lib/x86_64-linux-gnu lib64)
+    set(pcdir "${inappwebview_owned_prefix}/${subdir}/pkgconfig")
+    if(IS_DIRECTORY "${pcdir}")
+      inappwebview_managed_contains("${pcdir}")
+      list(APPEND wpe_pc_dirs "${pcdir}")
+    endif()
+  endforeach()
+  if(NOT wpe_pc_dirs)
+    message(FATAL_ERROR "No pkg-config directory in WPE SDK prefix ${inappwebview_owned_prefix}.")
+  endif()
+  string(REPLACE ";" ":" wpe_pc_path "${wpe_pc_dirs}")
   if(NOT wpe_original_pc_path STREQUAL "")
     string(APPEND wpe_pc_path ":${wpe_original_pc_path}")
   endif()
@@ -98,25 +122,39 @@ endif()
 # Do not choose an older ABI just because the first visible SDK is unusable:
 # that would disagree with what the linked consumers see through pkg-config.
 if(inappwebview_owned_prefix)
-  pkg_check_modules(INAPPWEBVIEW_WPE_PC_WEBKIT QUIET IMPORTED_TARGET wpe-webkit-2.0)
+  # An explicit SDK may use a legacy ABI. Never choose another installation.
+  set(candidate_modules "")
+  foreach(module IN LISTS wpe_modules)
+    foreach(pcdir IN LISTS wpe_pc_dirs)
+      if(EXISTS "${pcdir}/${module}.pc")
+        list(APPEND candidate_modules "${module}")
+        break()
+      endif()
+    endforeach()
+  endforeach()
+  if(NOT candidate_modules)
+    message(FATAL_ERROR "No WPE WebKit development files in the selected prefix.")
+  endif()
+  pkg_search_module(INAPPWEBVIEW_WPE_PC_WEBKIT QUIET IMPORTED_TARGET ${candidate_modules})
 else()
   pkg_search_module(INAPPWEBVIEW_WPE_PC_WEBKIT QUIET IMPORTED_TARGET
-    wpe-webkit-2.0 wpe-webkit-1.1 wpe-webkit-1.0)
+    ${wpe_modules})
 endif()
 if(NOT INAPPWEBVIEW_WPE_PC_WEBKIT_FOUND)
   message(FATAL_ERROR "WPE WebKit development files were not found. See WPE_BACKEND.md for compatible SDK preparation.")
 endif()
 # get_theme_color is used by the plugin and requires WPE WebKit 2.50.
-if(INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION VERSION_LESS "2.50")
-  message(FATAL_ERROR "WPE WebKit 2.50 or newer is required (found ${INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION}). See WPE_BACKEND.md.")
+if(INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION VERSION_LESS "${wpe_minimum}")
+  message(FATAL_ERROR "WPE WebKit ${wpe_minimum} or newer is required (found ${INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION}). See WPE_BACKEND.md.")
 endif()
 
 if(inappwebview_owned_prefix)
   # The versioned source preparation is specifically WPE 2.54.5 ABI 2.0.
-  if(NOT INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION VERSION_EQUAL "2.54.5")
+  if(NOT FLUTTER_INAPPWEBVIEW_WPE_PREFIX AND (NOT INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION VERSION_EQUAL "2.54.5" OR
+      NOT INAPPWEBVIEW_WPE_PC_WEBKIT_MODULE_NAME STREQUAL "wpe-webkit-2.0"))
     message(FATAL_ERROR "Prepared WPE SDK must provide WPE WebKit 2.54.5 ABI 2.0.")
   endif()
-  inappwebview_managed_package(wpe-webkit-2.0)
+  inappwebview_managed_package("${INAPPWEBVIEW_WPE_PC_WEBKIT_MODULE_NAME}")
 endif()
 
 pkg_check_modules(INAPPWEBVIEW_WPE_PC_LIBWPE REQUIRED IMPORTED_TARGET wpe-1.0)
@@ -195,7 +233,7 @@ endif()
 set(INAPPWEBVIEW_WPE_EXTENSION OFF)
 if(HAVE_WPE_PLATFORM)
   pkg_check_modules(INAPPWEBVIEW_WPE_PC_EXTENSION QUIET IMPORTED_TARGET
-    wpe-web-process-extension-2.0>=2.50)
+    "wpe-web-process-extension-2.0>=${wpe_minimum}")
   if(INAPPWEBVIEW_WPE_PC_EXTENSION_FOUND AND
      INAPPWEBVIEW_WPE_PC_EXTENSION_VERSION VERSION_EQUAL INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION)
     if(inappwebview_owned_prefix)
@@ -215,6 +253,7 @@ endif()
 # Export the same WPE libraries the actual targets link, never a globbed
 # substitute from /usr/lib. Include their existing aliases for the bundle.
 set(INAPPWEBVIEW_WPE_BUNDLE)
+set(INAPPWEBVIEW_WPE_LIBRARY_DIRS)
 set(wpe_identity "${INAPPWEBVIEW_WPE_PC_WEBKIT_VERSION};${INAPPWEBVIEW_WPE_TARGETS}")
 foreach(target IN LISTS INAPPWEBVIEW_WPE_TARGETS)
   get_target_property(libraries "${target}" INTERFACE_LINK_LIBRARIES)
@@ -232,6 +271,7 @@ foreach(target IN LISTS INAPPWEBVIEW_WPE_TARGETS)
       endif()
       get_filename_component(real "${library}" REALPATH)
       get_filename_component(dir "${library}" DIRECTORY)
+      list(APPEND INAPPWEBVIEW_WPE_LIBRARY_DIRS "${dir}")
       string(REGEX REPLACE "[.]so([.].*)?$" ".so" link_name "${name}")
       # Reject two resolutions of the same WPE library rather than bundle
       # whichever path happens to be scanned first.
@@ -241,6 +281,10 @@ foreach(target IN LISTS INAPPWEBVIEW_WPE_TARGETS)
         message(FATAL_ERROR "The selected WPE targets disagree on ${link_name}.")
       endif()
       set(wpe_library_${identity_key} "${real}")
+      if(FLUTTER_INAPPWEBVIEW_WPE_PREFIX)
+        # A fixed-prefix deployment supplies the complete runtime there.
+        continue()
+      endif()
       list(APPEND INAPPWEBVIEW_WPE_BUNDLE "${real}")
       file(GLOB aliases "${dir}/${link_name}*")
       foreach(alias IN LISTS aliases)
@@ -256,9 +300,10 @@ foreach(target IN LISTS INAPPWEBVIEW_WPE_TARGETS)
     endif()
   endforeach()
 endforeach()
+list(REMOVE_DUPLICATES INAPPWEBVIEW_WPE_LIBRARY_DIRS)
 list(REMOVE_DUPLICATES INAPPWEBVIEW_WPE_BUNDLE)
-if(NOT INAPPWEBVIEW_WPE_BUNDLE)
-  message(FATAL_ERROR "The selected WPE targets do not identify any bundle libraries.")
+if(NOT INAPPWEBVIEW_WPE_LIBRARY_DIRS)
+  message(FATAL_ERROR "The selected WPE targets do not identify any shared libraries.")
 endif()
 
 if(INAPPWEBVIEW_WPE_EXTENSION)

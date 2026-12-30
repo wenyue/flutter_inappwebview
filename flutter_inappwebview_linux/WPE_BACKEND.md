@@ -2,6 +2,31 @@
 
 This document describes how to install and configure WPE WebKit for the flutter_inappwebview Linux plugin.
 
+## Probing an installed SDK
+
+The first line of `linux/cmake/wpe-requirements` specifies the minimum
+WebKit version. The following lines list pkg-config modules in search order.
+Host setup tools can read this file before choosing distribution packages.
+
+For a fixed-prefix installation, set `FLUTTER_INAPPWEBVIEW_WPE_PREFIX` to
+the canonical installation directory before adding the plugin. An explicitly
+empty value selects standard package discovery only. Leave the variable
+undefined to retain the normal system-first, managed-SDK fallback.
+
+```sh
+cmake -S linux/cmake/check_wpe -B build/check-wpe \
+  -DFLUTTER_INAPPWEBVIEW_WPE_PREFIX=/opt/wpe-webkit/2.54.5
+```
+
+The probe uses the same link checks as the plugin. On success,
+`build/check-wpe/selection` contains the WebKit module name, version and
+library directory on separate lines. The probe never writes to the SDK.
+The installer owns helper executable checks and the fixed installation path.
+With an explicit prefix the plugin and extension load libraries from that
+installation. The Flutter bundle omits duplicate WPE libraries. Packagers
+must supply the matching libraries, WebKit processes, injected bundle and
+resources at their configured locations in addition to the Flutter bundle.
+
 ## Overview
 
 This plugin uses WPE WebKit for offscreen web rendering. WPE WebKit is the official WebKit port for embedded systems:
@@ -447,7 +472,7 @@ export PKG_CONFIG_PATH=$WPE_PREFIX/lib/pkgconfig:$WPE_PREFIX/lib/$(uname -m)-lin
 The plugin automatically detects WPE libraries via pkg-config. When WPE is found, it:
 
 1. **Compiles with the WPE backend**
-2. **Bundles WPE libraries** into the Flutter app's `lib/` directory
+2. **By default, bundles WPE libraries** into the Flutter app's `lib/` directory
 3. **Includes matching SDK library aliases** without choosing a different library version
 
 ### Build Your App
@@ -463,7 +488,7 @@ plugin is compiled; the runtime bundle uses its selected targets.
 
 ### Run Your App
 
-The built app includes all WPE libraries bundled in the `lib/` directory and can be run directly:
+Run the app with the selected WPE runtime installed:
 
 ```bash
 # x64 architecture
@@ -475,7 +500,7 @@ The built app includes all WPE libraries bundled in the `lib/` directory and can
 
 ### What Gets Bundled
 
-The plugin exports the real shared libraries from the selected WebKit and
+Without an explicit prefix, the plugin exports libraries from the WebKit and
 libwpe targets and its selected backend, including any existing aliases that
 resolve to those exact files. It never searches a general system directory
 for substitute library versions after linking. The Flutter application copies
