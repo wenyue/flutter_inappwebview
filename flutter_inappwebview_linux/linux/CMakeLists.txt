@@ -41,91 +41,12 @@ pkg_check_modules(EPOXY REQUIRED IMPORTED_TARGET epoxy)
 # GTK is still needed for GDK (display access, event handling)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
-message(STATUS "flutter_inappwebview_linux: Using WPE WebKit backend")
-
-# Try wpe-webkit-2.0 first (newer API), fall back to wpe-webkit-1.1, then wpe-webkit-1.0
-pkg_check_modules(WPE_WEBKIT QUIET IMPORTED_TARGET wpe-webkit-2.0)
-if(NOT WPE_WEBKIT_FOUND)
-  pkg_check_modules(WPE_WEBKIT QUIET IMPORTED_TARGET wpe-webkit-1.1)
-  if(WPE_WEBKIT_FOUND)
-    message(STATUS "flutter_inappwebview_linux: Found wpe-webkit-1.1 (${WPE_WEBKIT_VERSION})")
-  else()
-    pkg_check_modules(WPE_WEBKIT QUIET IMPORTED_TARGET wpe-webkit-1.0)
-    if(WPE_WEBKIT_FOUND)
-      message(STATUS "flutter_inappwebview_linux: Found wpe-webkit-1.0 (${WPE_WEBKIT_VERSION})")
-    endif()
-  endif()
+# Keep native discovery and linking in the plugin, not in applications.
+include("cmake/WpeSdk.cmake")
+if(HAVE_WPE_PLATFORM)
+  add_definitions(-DHAVE_WPE_PLATFORM=1)
 else()
-  message(STATUS "flutter_inappwebview_linux: Found wpe-webkit-2.0 (${WPE_WEBKIT_VERSION})")
-endif()
-
-if(NOT WPE_WEBKIT_FOUND)
-  message(FATAL_ERROR "WPE WebKit not found. Please install libwpewebkit-1.0-dev (Ubuntu/Debian) or wpe-webkit package.\n"
-                      "See WPE_BACKEND.md or https://wpewebkit.org/about/get-wpe.html")
-endif()
-
-# === WPE Platform API Detection (NEW - default) ===
-# Check for WPEPlatform API first (wpe-platform-2.0) - this is the modern API
-# introduced in WPE WebKit 2.40+ and is the preferred approach.
-pkg_check_modules(WPE_PLATFORM QUIET IMPORTED_TARGET wpe-platform-2.0)
-pkg_check_modules(WPE_PLATFORM_HEADLESS QUIET IMPORTED_TARGET wpe-platform-headless-2.0)
-
-if(WPE_PLATFORM_FOUND AND WPE_PLATFORM_HEADLESS_FOUND)
-  # Additional check: verify that WebKit was actually built WITH WPEPlatform support
-  # The pkg-config file may exist but WebKit headers may not have the required functions
-  # This happens when WPE WebKit is rebuilt without WPEPlatform support
-  include(CheckCXXSourceCompiles)
-  include(CMakePushCheckState)
-  cmake_push_check_state(RESET)
-  # Bare library names lose the search paths of a project-local WPE build.
-  set(CMAKE_REQUIRED_LIBRARIES PkgConfig::WPE_WEBKIT PkgConfig::WPE_PLATFORM)
-  check_cxx_source_compiles("
-    #include <wpe/webkit.h>
-    int main() {
-      WebKitWebView* view = nullptr;
-      webkit_web_view_get_wpe_view(view);
-      return 0;
-    }
-  " WEBKIT_LINKS_WPE_PLATFORM_API)
-  cmake_pop_check_state()
-  
-  if(WEBKIT_LINKS_WPE_PLATFORM_API)
-    message(STATUS "flutter_inappwebview_linux: Found wpe-platform-2.0 (WPEPlatform API - DEFAULT)")
-    message(STATUS "flutter_inappwebview_linux: Found wpe-platform-headless-2.0")
-    message(STATUS "flutter_inappwebview_linux: WebKit has WPEPlatform API support (webkit_web_view_get_wpe_view)")
-    set(HAVE_WPE_PLATFORM ON)
-    add_compile_definitions(HAVE_WPE_PLATFORM=1)
-  else()
-    message(STATUS "flutter_inappwebview_linux: wpe-platform-2.0 pkg-config found, but WebKit lacks WPEPlatform API")
-    message(STATUS "flutter_inappwebview_linux: WebKit was likely built without WPEPlatform support, falling back to legacy FDO")
-  endif()
-endif()
-
-# === WPE Backend FDO Detection (Legacy - fallback) ===
-# Check for WPEBackend-FDO as fallback ONLY if WPEPlatform is NOT available
-# WPEPlatform and WPEBackend-FDO are mutually exclusive at compile time
-pkg_check_modules(WPE_FDO QUIET IMPORTED_TARGET wpebackend-fdo-1.0)
-if(WPE_FDO_FOUND AND NOT HAVE_WPE_PLATFORM)
-  message(STATUS "flutter_inappwebview_linux: Found wpebackend-fdo-1.0 (Legacy FDO API)")
-  set(HAVE_WPE_FDO ON)
-  add_compile_definitions(HAVE_WPE_BACKEND_LEGACY=1)
-elseif(WPE_FDO_FOUND AND HAVE_WPE_PLATFORM)
-  message(STATUS "flutter_inappwebview_linux: wpebackend-fdo-1.0 available but not used (WPEPlatform preferred)")
-endif()
-
-# Require at least one backend
-if(NOT HAVE_WPE_PLATFORM AND NOT HAVE_WPE_FDO)
-  message(FATAL_ERROR "Neither WPEPlatform (wpe-platform-2.0) nor WPEBackend-FDO (wpebackend-fdo-1.0) found.\n"
-                      "Please install one of:\n"
-                      "  - WPE WebKit 2.40+ with WPEPlatform support (recommended)\n"
-                      "  - wpebackend-fdo-1.0-dev (legacy fallback)\n"
-                      "See WPE_BACKEND.md for installation instructions.")
-endif()
-
-# Check for libwpe
-pkg_check_modules(LIBWPE QUIET IMPORTED_TARGET wpe-1.0)
-if(NOT LIBWPE_FOUND)
-  message(FATAL_ERROR "libwpe (wpe-1.0) not found. Please install libwpe-1.0-dev.")
+  add_definitions(-DHAVE_WPE_BACKEND_LEGACY=1)
 endif()
 
 # Check for libsecret for secure credential storage
@@ -274,25 +195,22 @@ target_include_directories(${PLUGIN_NAME} INTERFACE
 target_include_directories(${PLUGIN_NAME} PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
   ${EPOXY_INCLUDE_DIRS}
-  ${WPE_WEBKIT_INCLUDE_DIRS})
+  ${INAPPWEBVIEW_WPE_PC_WEBKIT_INCLUDE_DIRS})
 
 target_link_libraries(${PLUGIN_NAME} PRIVATE flutter)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::EPOXY)
 target_link_libraries(${PLUGIN_NAME} PRIVATE nlohmann_json::nlohmann_json)
-target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WPE_WEBKIT)
-target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::LIBWPE)
+target_link_libraries(${PLUGIN_NAME} PRIVATE ${INAPPWEBVIEW_WPE_TARGETS})
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WAYLAND_SERVER)
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::LIBSECRET)
 
 # Web-process extensions must live in a dedicated, app-owned directory. WPE
 # loads every module there, so never point it at the bundle's general lib/.
-pkg_check_modules(WPE_EXTENSION QUIET IMPORTED_TARGET wpe-web-process-extension-2.0>=2.50)
-if(HAVE_WPE_PLATFORM AND WPE_EXTENSION_FOUND AND
-   WPE_EXTENSION_VERSION VERSION_EQUAL WPE_WEBKIT_VERSION)
+if(INAPPWEBVIEW_WPE_EXTENSION)
   add_library(flutter_inappwebview_static_document MODULE
     static_document/web_process_extension.cc)
-  target_link_libraries(flutter_inappwebview_static_document PRIVATE PkgConfig::WPE_EXTENSION)
+  target_link_libraries(flutter_inappwebview_static_document PRIVATE PkgConfig::INAPPWEBVIEW_WPE_PC_EXTENSION)
   set_target_properties(flutter_inappwebview_static_document PROPERTIES
     OUTPUT_NAME static_document CXX_VISIBILITY_PRESET hidden INSTALL_RPATH "$ORIGIN/.."
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib/flutter_inappwebview_static_document")
@@ -302,92 +220,12 @@ if(HAVE_WPE_PLATFORM AND WPE_EXTENSION_FOUND AND
     LIBRARY DESTINATION lib/flutter_inappwebview_static_document COMPONENT Runtime)
 endif()
 
-# Link WPEPlatform if available (new API - default)
-if(HAVE_WPE_PLATFORM)
-  target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WPE_PLATFORM)
-  target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WPE_PLATFORM_HEADLESS)
-endif()
-
-# Link WPEBackend-FDO if available (legacy fallback)
-if(HAVE_WPE_FDO)
-  target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::WPE_FDO)
-endif()
-
-# === Library Bundling ===
-# Collect WPE libraries to bundle with the application
-# This ensures the app can run without setting LD_LIBRARY_PATH
-
-set(WPE_BUNDLED_LIBS "")
-
-# Helper function to find and add real shared library files (resolving symlinks)
-function(find_and_add_library LIB_NAME SEARCH_PATHS OUT_LIST)
-  foreach(SEARCH_PATH ${SEARCH_PATHS})
-    # Look for the versioned .so file (e.g., libwpe-1.0.so.1.10.0)
-    file(GLOB LIB_FILES "${SEARCH_PATH}/${LIB_NAME}.so.*.*.*")
-    if(NOT LIB_FILES)
-      # Try less specific pattern (e.g., libwpe-1.0.so.1)
-      file(GLOB LIB_FILES "${SEARCH_PATH}/${LIB_NAME}.so.*")
-    endif()
-    if(LIB_FILES)
-      # Get the first matching file
-      list(GET LIB_FILES 0 LIB_FILE)
-      # Resolve symlinks to get the real file
-      get_filename_component(REAL_LIB "${LIB_FILE}" REALPATH)
-      if(EXISTS "${REAL_LIB}")
-        list(APPEND ${OUT_LIST} "${REAL_LIB}")
-        set(${OUT_LIST} ${${OUT_LIST}} PARENT_SCOPE)
-        message(STATUS "flutter_inappwebview_linux: Will bundle ${REAL_LIB}")
-        return()
-      endif()
-    endif()
-  endforeach()
-  message(WARNING "flutter_inappwebview_linux: Could not find ${LIB_NAME} to bundle")
-endfunction()
-
-# Get library directories from pkg-config
-set(WPE_LIB_DIRS "")
-if(WPE_WEBKIT_LIBRARY_DIRS)
-  list(APPEND WPE_LIB_DIRS ${WPE_WEBKIT_LIBRARY_DIRS})
-endif()
-if(LIBWPE_LIBRARY_DIRS)
-  list(APPEND WPE_LIB_DIRS ${LIBWPE_LIBRARY_DIRS})
-endif()
-if(HAVE_WPE_FDO AND WPE_FDO_LIBRARY_DIRS)
-  list(APPEND WPE_LIB_DIRS ${WPE_FDO_LIBRARY_DIRS})
-endif()
-# Add common paths as fallback
-list(APPEND WPE_LIB_DIRS 
-  "/usr/local/lib"
-  "/usr/local/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
-  "/usr/lib"
-  "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}"
-)
-list(REMOVE_DUPLICATES WPE_LIB_DIRS)
-
-# Find WPE WebKit library
-find_and_add_library("libWPEWebKit-2.0" "${WPE_LIB_DIRS}" WPE_BUNDLED_LIBS)
-
-# Find libwpe library  
-find_and_add_library("libwpe-1.0" "${WPE_LIB_DIRS}" WPE_BUNDLED_LIBS)
-
-# WPEPlatform is built into libWPEWebKit-2.0 on modern builds, so there are
-# no separate libWPEPlatform*.so files to bundle.
-
-# Find WPE Backend FDO library (legacy fallback)
-if(HAVE_WPE_FDO)
-  find_and_add_library("libWPEBackend-fdo-1.0" "${WPE_LIB_DIRS}" WPE_BUNDLED_LIBS)
-endif()
-
-# Also need to create symlinks for the sonames that the libraries expect
-# This will be handled at install time in the example CMakeLists.txt
-
+# The native SDK module exports the actual selected runtime libraries.
 set(flutter_inappwebview_linux_bundled_libraries
-  ${WPE_BUNDLED_LIBS}
+  ${INAPPWEBVIEW_WPE_BUNDLE}
   PARENT_SCOPE
 )
-
-# Export library info for downstream use
-set(FLUTTER_INAPPWEBVIEW_WPE_LIBS ${WPE_BUNDLED_LIBS} CACHE INTERNAL "WPE libraries to bundle")
+set(FLUTTER_INAPPWEBVIEW_WPE_LIBS ${INAPPWEBVIEW_WPE_BUNDLE} CACHE INTERNAL "WPE libraries to bundle")
 
 # === Tests ===
 # These unit tests can be run from a terminal after building the example.
@@ -406,8 +244,7 @@ if(TARGET flutter_inappwebview_static_document)
     test/static_document_test.cc static_document/static_document.cc)
   target_compile_definitions(static_document_test PRIVATE HAVE_WPE_STATIC_DOCUMENT=1)
   target_include_directories(static_document_test PRIVATE static_document)
-  target_link_libraries(static_document_test PRIVATE PkgConfig::WPE_WEBKIT
-    PkgConfig::WPE_PLATFORM PkgConfig::WPE_PLATFORM_HEADLESS)
+  target_link_libraries(static_document_test PRIVATE ${INAPPWEBVIEW_WPE_TARGETS})
   add_dependencies(static_document_test flutter_inappwebview_static_document)
   add_test(NAME static_document_test COMMAND static_document_test)
 endif()
@@ -436,22 +273,14 @@ apply_standard_settings(${TEST_RUNNER})
 target_include_directories(${TEST_RUNNER} PRIVATE 
   "${CMAKE_CURRENT_SOURCE_DIR}" 
   ${EPOXY_INCLUDE_DIRS}
-  ${WPE_WEBKIT_INCLUDE_DIRS})
+  ${INAPPWEBVIEW_WPE_PC_WEBKIT_INCLUDE_DIRS})
 target_link_libraries(${TEST_RUNNER} PRIVATE flutter)
 target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::GTK)
 target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::EPOXY)
 target_link_libraries(${TEST_RUNNER} PRIVATE nlohmann_json::nlohmann_json)
-target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::WPE_WEBKIT)
-target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::LIBWPE)
+target_link_libraries(${TEST_RUNNER} PRIVATE ${INAPPWEBVIEW_WPE_TARGETS})
 target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::WAYLAND_SERVER)
 target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::LIBSECRET)
-if(HAVE_WPE_PLATFORM)
-  target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::WPE_PLATFORM)
-  target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::WPE_PLATFORM_HEADLESS)
-endif()
-if(HAVE_WPE_FDO)
-  target_link_libraries(${TEST_RUNNER} PRIVATE PkgConfig::WPE_FDO)
-endif()
 target_link_libraries(${TEST_RUNNER} PRIVATE gtest_main gmock)
 
 # Enable automatic test discovery.

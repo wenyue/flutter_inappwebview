@@ -15,7 +15,8 @@ The WPE backend exports frames directly as GPU textures via DMA-BUF or SHM buffe
 
 ## Backend Selection
 
-The plugin supports two backend APIs, with automatic selection at compile time:
+The plugin requires WPE WebKit 2.50 or newer for the WebKit APIs it uses.
+It supports two backend APIs, with automatic selection at compile time:
 
 | Backend | Package | Status | Description |
 |---------|---------|--------|-------------|
@@ -26,16 +27,18 @@ The plugin supports two backend APIs, with automatic selection at compile time:
 
 The build system automatically selects the backend:
 
-1. **If WPEPlatform is found** (`wpe-platform-2.0` and `wpe-platform-headless-2.0`):
+1. **If WPEPlatform is found and its WebKit API links** (`wpe-platform-2.0` and `wpe-platform-headless-2.0`):
    - WPEPlatform is used as the default backend
    - `HAVE_WPE_PLATFORM=1` is defined
    - WPEBackend-FDO is ignored even if available
 
-2. **If WPEPlatform is NOT found** but WPEBackend-FDO is available:
+2. **If WPEPlatform is unavailable or lacks the WebKit platform API** but WPEBackend-FDO is available:
    - WPEBackend-FDO is used as legacy fallback
    - `HAVE_WPE_BACKEND_LEGACY=1` is defined
 
-3. **If neither is found**: Build fails with an error message.
+3. **If neither is usable**: Build fails with an error message. After choosing
+   a backend, all required WebKit and backend APIs must compile and link; a
+   broken selected backend is not silently replaced by another one.
 
 > **Note:** WPEPlatform and WPEBackend-FDO are **mutually exclusive** at compile time. You cannot use both simultaneously.
 
@@ -44,6 +47,27 @@ The build system automatically selects the backend:
 You can either:
 1. **Use pre-built packages** from your distribution (if available): https://wpewebkit.org/about/get-wpe.html
 2. **Build from source** using official tarball releases (recommended for latest features): https://wpewebkit.org/release/
+
+### Option 1: Use an installed compatible SDK
+
+The default CMake configure uses normal pkg-config discovery, including CMake's
+standard prefix search. A prepared SDK at a fixed installation prefix can be
+selected with the usual `PKG_CONFIG_PATH` or `CMAKE_PREFIX_PATH`; no application
+specific scripts or generated shell environment are required. The plugin
+validates the linked WebKit API and uses the libraries from those same targets
+for the runtime bundle.
+
+If the selected SDK or backend changes, configure in a fresh build directory.
+The plugin does not remove or modify the old build outputs. A WPE SDK may have
+compiled-in helper paths; installing or copying its libraries elsewhere does
+not guarantee that its WebKit process helpers will work.
+
+CMake does not install or upgrade system packages, download or compile WPE,
+or bypass SDK requirements. If the distribution lacks a compatible SDK, use
+the explicit preparation instructions below or an independently verified SDK
+from a compatible distribution. Only run system package installation after
+the system owner has approved the effects. Do not disable security or
+sandbox features to make the preparation succeed.
 
 ### Option 2: Build from Source
 
@@ -167,33 +191,12 @@ cmake -B build -G Ninja \
   # ... other options
 ```
 
-##### Minimal Build (Disable Most Optional Features)
+##### Build scope
 
-For a minimal build without optional dependencies:
-
-```bash
-cmake -B build -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX=$WPE_PREFIX \
-  -DPORT=WPE \
-  -DUSE_JPEGXL=OFF \
-  -DUSE_AVIF=OFF \
-  -DUSE_WOFF2=OFF \
-  -DUSE_LCMS=OFF \
-  -DUSE_ATK=OFF \
-  -DUSE_LIBBACKTRACE=OFF \
-  -DENABLE_SPEECH_SYNTHESIS=OFF \
-  -DENABLE_DOCUMENTATION=OFF \
-  -DENABLE_INTROSPECTION=OFF \
-  -DENABLE_JOURNALD_LOG=OFF \
-  -DENABLE_BUBBLEWRAP_SANDBOX=OFF \
-  -DENABLE_WEBDRIVER=OFF \
-  -DENABLE_GAMEPAD=OFF \
-  -DUSE_GSTREAMER_WEBRTC=OFF \
-  -DENABLE_MINIBROWSER=OFF \
-  -DENABLE_WPE_PLATFORM=ON \
-  -DENABLE_WPE_PLATFORM_HEADLESS=ON
-```
+Keep the protections and features required by the embedding application,
+including the WebKit sandbox and WebCrypto. Disabling developer documentation
+or introspection is different from removing runtime protections. Do not
+disable sandboxing to compensate for missing native dependencies.
 
 ##### Feature-Complete Build (WPE 2.0 with All Features)
 
@@ -308,103 +311,76 @@ sudo apt-get install -y libwayland-dev wayland-protocols
 | `GBM is required for USE_GBM` | Install `libgbm-dev` OR add `-DUSE_GBM=OFF` (disables GPU process) |
 | `libdrm is required for USE_LIBDRM` | Install `libdrm-dev` OR add `-DUSE_LIBDRM=OFF` |
 
-#### Build Instructions
+#### Explicit, fixed-prefix SDK preparation
+
+Prefer the supported distribution's development packages if they satisfy the
+plugin's minimum version and link checks. For example, the official Ubuntu
+[22.04 WPE package](https://packages.ubuntu.com/jammy/libwpewebkit-1.0-dev)
+is 2.36, which is too old for this plugin. At present this project has not
+verified a compatible prebuilt WPE SDK for Ubuntu 22.04 and 24.04. The following
+is a fixed-source preparation starting point, not a binary compatibility
+certification for those systems. A host owner must prepare the supported build
+dependencies separately.
+
+Choose a new, user-owned absolute prefix for the host's distribution,
+architecture and compiler. Keep the prefix fixed: WebKit embeds the installed
+helper-process path. Reuse only the same verified SDK and host ABI, never a
+moved or partly compiled directory. Limit the initial compile to two jobs;
+do not run it automatically from an application configure.
+
+These example release versions are pinned for reproducibility, not an automatic
+upgrade policy. Check the upstream stable updates and
+[release verification instructions](https://wpewebkit.org/release/verify/)
+before a new preparation. Verify the published SHA-256 digest and release
+signature before extracting any archive.
+
+- [libwpe 1.16.3](https://wpewebkit.org/release/libwpe-1.16.3.html):
+  `c880fa8d607b2aa6eadde7d6d6302b1396ebc38368fe2332fa20e193c7ee1420`.
+- [WPE WebKit 2.54.5](https://wpewebkit.org/release/wpewebkit-2.54.5.html):
+  `f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c`.
+- Only for legacy FDO,
+  [WPEBackend-fdo 1.16.1](https://wpewebkit.org/release/wpebackend-fdo-1.16.1.html):
+  `544ae14012f8e7e426b8cb522eb0aaaac831ad7c35601d1cf31d37670e0ebb3b`.
+
+After fetching and verifying the official sources, use the following separate
+build steps inside their extracted source directories. Do not use sudo for
+these builds or their installs. A failed preparation is not a reusable SDK;
+keep its build log and use the existing versioned SDK only if it still passes
+the native checks.
 
 ```bash
-# Create a working directory
-mkdir -p ~/wpe-build && cd ~/wpe-build
+# Select an unused user-owned prefix specific to this host and toolchain.
+# Set WPE_PREFIX to that absolute path before preparing either dependency.
+case "$WPE_PREFIX" in /*) ;; *) exit 1 ;; esac
+test ! -e "$WPE_PREFIX" && test ! -L "$WPE_PREFIX" || exit 1
 
-# Set installation prefix (use /usr/local or a custom path)
-export WPE_PREFIX=/usr/local
-
-# === 1. Build libwpe ===
-wget https://wpewebkit.org/releases/libwpe-1.16.3.tar.xz
-tar xf libwpe-1.16.3.tar.xz
-cd libwpe-1.16.3
-cmake -B build -G Ninja \
+# From the verified libwpe-1.16.3 source directory:
+cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX=$WPE_PREFIX
-ninja -C build
-sudo ninja -C build install
-cd ..
+  -DCMAKE_INSTALL_PREFIX="$WPE_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib || exit 1
+cmake --build build --parallel 2 && cmake --install build || exit 1
 
-# === 2. Build WPEBackend-fdo (OPTIONAL - only for legacy fallback) ===
-# Skip this step if you enable ENABLE_WPE_PLATFORM in step 3.
-# Only needed for older WPE WebKit builds or as a fallback.
-wget https://wpewebkit.org/releases/wpebackend-fdo-1.16.1.tar.xz
-tar xf wpebackend-fdo-1.16.1.tar.xz
-cd wpebackend-fdo-1.16.1
-meson setup build \
-  --prefix=$WPE_PREFIX \
-  --buildtype=release
-ninja -C build
-sudo ninja -C build install
-cd ..
-
-# === 3. Build WPE WebKit ===
-# This is the largest component and takes significant time/resources
-wget https://wpewebkit.org/releases/wpewebkit-2.50.4.tar.xz
-tar xf wpewebkit-2.50.4.tar.xz
-cd wpewebkit-2.50.4
-
-# Configure with recommended options for flutter_inappwebview
-# See "Optional Features and Dependencies" section above for all flags
-cmake -B build -G Ninja \
+# From the verified wpewebkit-2.54.5 source directory:
+export PKG_CONFIG_PATH="$WPE_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX=$WPE_PREFIX \
-  -DPORT=WPE \
-  -DENABLE_DOCUMENTATION=OFF \
-  -DENABLE_INTROSPECTION=OFF \
-  -DENABLE_BUBBLEWRAP_SANDBOX=ON \
-  -DENABLE_WEBDRIVER=OFF \
-  -DENABLE_MINIBROWSER=OFF \
-  -DUSE_AVIF=ON \
-  -DUSE_WOFF2=ON \
-  -DUSE_JPEGXL=ON \
-  -DENABLE_WPE_PLATFORM=ON \
-  -DENABLE_WPE_PLATFORM_HEADLESS=ON
-
-# The last two flags enable the modern WPEPlatform backend (recommended).
-# If omitted, the plugin will fall back to legacy WPEBackend-FDO.
-
-# If you're missing optional dependencies, disable them:
-#   -DUSE_JPEGXL=OFF           # if libjxl-dev not installed
-#   -DUSE_AVIF=OFF             # if libavif-dev not installed
-#   -DUSE_WOFF2=OFF            # if libwoff-dev not installed
-#   -DUSE_LCMS=OFF             # if liblcms2-dev not installed
-#   -DENABLE_SPEECH_SYNTHESIS=OFF  # if flite1-dev not installed
-#   -DUSE_ATK=OFF              # if libatk1.0-dev not installed
-#   -DUSE_LIBBACKTRACE=OFF     # if libbacktrace-dev not installed
-#   -DENABLE_JOURNALD_LOG=OFF  # if libsystemd-dev not installed
-
-# Build (use -j to limit parallelism if you have limited RAM)
-# Each WebKit build process uses ~1.5GB RAM
-ninja -C build -j$(nproc)
-
-# Install
-sudo ninja -C build install
-cd ..
-
-# === 4. Update library cache ===
-sudo ldconfig
-
-# === 5. Create the default backend symlink (OPTIONAL - only for legacy fallback) ===
-# WPE looks for libWPEBackend-default.so
-ARCH=$(uname -m)
-if [ -f "$WPE_PREFIX/lib/${ARCH}-linux-gnu/libWPEBackend-fdo-1.0.so.1" ]; then
-  sudo ln -sf "$WPE_PREFIX/lib/${ARCH}-linux-gnu/libWPEBackend-fdo-1.0.so.1" \
-    "$WPE_PREFIX/lib/libWPEBackend-default.so"
-elif [ -f "$WPE_PREFIX/lib/aarch64-linux-gnu/libWPEBackend-fdo-1.0.so.1" ]; then
-  sudo ln -sf "$WPE_PREFIX/lib/aarch64-linux-gnu/libWPEBackend-fdo-1.0.so.1" \
-    "$WPE_PREFIX/lib/libWPEBackend-default.so"
-elif [ -f "$WPE_PREFIX/lib/x86_64-linux-gnu/libWPEBackend-fdo-1.0.so.1" ]; then
-  sudo ln -sf "$WPE_PREFIX/lib/x86_64-linux-gnu/libWPEBackend-fdo-1.0.so.1" \
-    "$WPE_PREFIX/lib/libWPEBackend-default.so"
-elif [ -f "$WPE_PREFIX/lib/libWPEBackend-fdo-1.0.so.1" ]; then
-  sudo ln -sf "$WPE_PREFIX/lib/libWPEBackend-fdo-1.0.so.1" \
-    "$WPE_PREFIX/lib/libWPEBackend-default.so"
-fi
+  -DCMAKE_INSTALL_PREFIX="$WPE_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_INSTALL_RPATH="$WPE_PREFIX/lib" -DPORT=WPE \
+  -DENABLE_DOCUMENTATION=OFF -DENABLE_DEVELOPER_MODE=OFF \
+  -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_WPE_PLATFORM=ON \
+  -DENABLE_WPE_PLATFORM_HEADLESS=ON -DENABLE_WPE_LEGACY_API=ON \
+  -DUSE_JPEGXL=ON || exit 1
+cmake --build build --parallel 2 && cmake --install build || exit 1
 ```
+
+If using the older FDO backend instead, prepare its verified source separately
+against the same fixed prefix and follow the upstream release compatibility
+table and Meson build instructions. Do not symlink an unrelated system library
+into this SDK. Once prepared, configure the plugin or its consumer with ordinary
+pkg-config or CMake prefix discovery; no system-wide library cache change is
+needed. Actual cold and warm builds and a normal WebView runtime check are
+still required before publishing or recommending a prebuilt SDK for a
+particular host.
 
 #### Verify Installation
 
@@ -428,7 +404,7 @@ The plugin automatically detects WPE libraries via pkg-config. When WPE is found
 
 1. **Compiles with the WPE backend**
 2. **Bundles WPE libraries** into the Flutter app's `lib/` directory
-3. **Creates necessary symlinks** so the app runs without `LD_LIBRARY_PATH`
+3. **Includes matching SDK library aliases** without choosing a different library version
 
 ### Build Your App
 
@@ -437,27 +413,9 @@ cd your_flutter_app
 flutter build linux --release
 ```
 
-During build, you should see messages indicating which backend is being used:
-
-**With WPEPlatform (default):**
-```
--- flutter_inappwebview_linux: Using WPE WebKit backend
--- flutter_inappwebview_linux: Found wpe-webkit-2.0 (2.50.4)
--- flutter_inappwebview_linux: Found wpe-platform-2.0 (WPEPlatform API - DEFAULT)
--- flutter_inappwebview_linux: Found wpe-platform-headless-2.0
--- flutter_inappwebview_linux: Will bundle /usr/local/lib/libWPEWebKit-2.0.so.1.6.9
--- flutter_inappwebview_linux: Will bundle /usr/local/lib/libwpe-1.0.so.1.10.0
-```
-
-**With WPEBackend-FDO (legacy fallback):**
-```
--- flutter_inappwebview_linux: Using WPE WebKit backend
--- flutter_inappwebview_linux: Found wpe-webkit-2.0 (2.50.4)
--- flutter_inappwebview_linux: Found wpebackend-fdo-1.0 (Legacy FDO API)
--- flutter_inappwebview_linux: Will bundle /usr/local/lib/libWPEWebKit-2.0.so.1.6.9
--- flutter_inappwebview_linux: Will bundle /usr/local/lib/libwpe-1.0.so.1.10.0
--- flutter_inappwebview_linux: Will bundle /usr/local/lib/.../libWPEBackend-fdo-1.0.so.1.11.0
-```
+During configure, the plugin checks the selected SDK version and the actual
+modern or legacy link API. A missing or inconsistent SDK fails before the
+plugin is compiled; the runtime bundle uses its selected targets.
 
 ### Run Your App
 
@@ -473,18 +431,13 @@ The built app includes all WPE libraries bundled in the `lib/` directory and can
 
 ### What Gets Bundled
 
-The following files are automatically copied to your app's `lib/` directory:
-
-**Always bundled:**
-- `libWPEWebKit-2.0.so.*` - WPE WebKit library (~160MB)
-- `libwpe-1.0.so.*` - libwpe library
-
-**With WPEPlatform (default):**
-- WPEPlatform is built into `libWPEWebKit-2.0.so`, so no additional libraries are needed.
-
-**With WPEBackend-FDO (legacy):**
-- `libWPEBackend-fdo-1.0.so.*` - FDO backend library
-- `libWPEBackend-default.so` - Symlink to FDO backend
+The plugin exports the real shared libraries from the selected WebKit and
+libwpe targets and its selected backend, including any existing aliases that
+resolve to those exact files. It never searches a general system directory
+for substitute library versions after linking. The Flutter application copies
+that list into its normal bundle. This does not relocate WebKit's installed
+helper processes or replace other host runtime dependencies. An actual
+WebView runtime check on the target system remains necessary.
 
 ## Architecture
 
@@ -549,14 +502,11 @@ export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/lib/$(uname -m)-linux
 
 This error only applies to the **WPEBackend-FDO (legacy)** backend. If you're using WPEPlatform, you won't see this error.
 
-Create the default backend symlink:
-
-```bash
-sudo ln -sf /usr/local/lib/$(uname -m)-linux-gnu/libWPEBackend-fdo-1.0.so.1 \
-  /usr/local/lib/libWPEBackend-default.so
-```
-
-Or for the bundled app, ensure the symlink exists in the `lib/` directory.
+Verify that the selected FDO SDK provides its own backend library at the
+expected location. For an explicitly prepared user-owned prefix, refer to the
+matching SDK installation instructions and keep any required alias inside that
+prefix or the application bundle. Do not change system library aliases or
+point the plugin at an unrelated SDK to work around a loader error.
 
 ### Build errors for WPE WebKit
 
