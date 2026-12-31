@@ -1,7 +1,6 @@
 """Offline configure/link tests for the Linux plugin's WPE SDK contract."""
 
 import os
-import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,12 +24,18 @@ class WpeSdkConfigureTest(unittest.TestCase):
             directory.mkdir(parents=True)
         self.empty = self.root / "empty"
         self.empty.mkdir()
+        # Test native discovery without exposing real installations or
+        # adding a configurable root to the production search policy.
+        self.installs = self.root / "opt/wpe-webkit"
+        cmake = shutil.copytree(MODULE.parent, self.root / "cmake")
+        self.module = cmake / MODULE.name
+        self.module.write_text(self.module.read_text().replace("/opt/wpe-webkit", str(self.installs)))
         self.project = self.root / "project"
         self.project.mkdir()
         (self.project / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.10)\n"
             "project(wpe_contract LANGUAGES CXX)\n"
-            f'include("{MODULE}")\n'
+            f'include("{self.module}")\n'
             "if(HAVE_WPE_PLATFORM)\n"
             '  file(WRITE "${CMAKE_BINARY_DIR}/backend" "platform")\n'
             "else()\n"
@@ -122,17 +127,16 @@ class WpeSdkConfigureTest(unittest.TestCase):
 
     def test_fixed_prefix_probe_matches_plugin_selection(self):
         env = {**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)}
-        for source, name in ((MODULE.parent / "check_wpe", "check"), (self.project, "plugin")):
+        for source, name in ((self.module.parent / "check_wpe", "check"), (self.project, "plugin")):
             result = subprocess.run(
                 ["cmake", "-S", source, "-B", self.root / name,
                  f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={self.sdk}"],
                 env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "check/selection").read_text().splitlines(),
-                         ["wpe-webkit-2.0", "2.54.5", str(self.lib)])
+                         ["wpe-webkit-2.0", "2.54.5", str(self.lib), str(self.sdk)])
         self.assertEqual((self.root / "plugin/dirs").read_text(), str(self.lib))
         self.assertEqual((self.root / "plugin/bundle").read_text(), "")
-        self.assertFalse((self.sdk / "ready").exists())
 
     def test_switching_to_fixed_runtime_requires_fresh_build(self) -> None:
         first = self.configure()
@@ -144,21 +148,10 @@ class WpeSdkConfigureTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("WPE SDK selection changed", result.stderr)
 
-    def test_registration_rejects_external_prefix_option(self) -> None:
-        for value in ("", str(self.sdk)):
-            with self.subTest(prefix=value):
-                result = subprocess.run(
-                    ["cmake", "-S", MODULE.parent / "prepare_wpe", "-B", self.root / "prepare",
-                     f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={value}"],
-                    env={**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)}, capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("prepare_wpe does not accept", result.stderr)
-                self.assertFalse((self.sdk / "ready").exists())
-
     def test_explicit_prefix_cannot_borrow_system_webkit(self):
         (self.pc / "wpe-webkit-2.0.pc").rename(self.empty / "wpe-webkit-2.0.pc")
         result = subprocess.run(
-            ["cmake", "-S", MODULE.parent / "check_wpe", "-B", self.root / "check",
+            ["cmake", "-S", self.module.parent / "check_wpe", "-B", self.root / "check",
              f"-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX={self.sdk}"],
             env={**self.env, "PKG_CONFIG_LIBDIR": str(self.empty)}, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
@@ -167,7 +160,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
     def test_native_checks_ignore_and_preserve_caller_check_state(self):
         project = self.project / "CMakeLists.txt"
         original = project.read_text()
-        marker = f'include("{MODULE}")'
+        marker = f'include("{self.module}")'
         flags = "-include unrelated_caller_check.h"
         project.write_text(
             original.replace(
@@ -253,82 +246,94 @@ class WpeSdkConfigureTest(unittest.TestCase):
         self.assertEqual(fresh.returncode, 0, fresh.stderr)
         self.assertEqual(self.backend("fresh"), "fdo")
 
-    def create_owned_sdk(self, **kwargs):
-        info = platform.freedesktop_os_release()
-        if (info.get("ID") != "ubuntu" or info.get("VERSION_ID") not in ("22.04", "24.04")
-                or platform.machine() != "x86_64"):
-            self.skipTest("Owned SDK fixture is for native Ubuntu 22.04/24.04 x86_64")
-        self.sdk = (Path(self.env["XDG_DATA_HOME"]) / "flutter_inappwebview/wpe"
-                    / f"ubuntu-{info['VERSION_ID']}/x86_64/2.54.5")
+    def install_sdk(self, version: str = "2.54.5", *, theme: bool = True) -> None:
+        self.sdk = self.installs / version
         self.lib = self.sdk / "lib"
         self.pc = self.lib / "pkgconfig"
         self.headers = self.sdk / "include/wpe"
         self.pc.mkdir(parents=True)
         (self.headers / "headless").mkdir(parents=True)
-        self.prepare_sdk(**kwargs)
-        return self.sdk
+        self.prepare_sdk(version=version, theme=theme)
 
-    def prepare_owned(self, build="prepare"):
+    def probe(self) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["cmake", "-S", MODULE.parent / "prepare_wpe", "-B", self.root / build],
-            env=self.env, capture_output=True, text=True)
+            ["cmake", "-S", self.module.parent / "check_wpe", "-B", self.root / "probe"],
+            env=self.env, capture_output=True, text=True,
+        )
 
-    def test_owned_sdk_registered_then_found_in_new_configure(self):
+    def test_newest_fixed_sdk_when_standard_is_old_or_absent(self) -> None:
         self.prepare_sdk(version="2.36.0")
-        owned = self.create_owned_sdk()
-        before = self.configure("before")
-        self.assertNotEqual(before.returncode, 0)
-        self.assertFalse((owned / "ready").exists())
-        prepared = self.prepare_owned()
-        self.assertEqual(prepared.returncode, 0, prepared.stderr)
-        self.assertIn(str(owned), (owned / "ready").read_text())
-        result = self.configure("managed")
+        self.install_sdk("2.99.0")
+        self.install_sdk("2.100.0")
+        (self.installs / "2.101.0-staging").mkdir()
+        result = self.probe()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(str(owned / "lib/libWPEWebKit-2.0.so.1.0"),
-                      (self.root / "managed/bundle").read_text())
+        self.assertEqual((self.root / "probe/selection").read_text().splitlines(),
+                         ["wpe-webkit-2.0", "2.100.0", str(self.lib), str(self.sdk)])
         self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
-        absent = self.configure("absent")
-        self.assertEqual(absent.returncode, 0, absent.stderr)
-
-    def test_compatible_standard_sdk_still_has_priority(self):
-        standard = self.sdk
-        owned = self.create_owned_sdk()
-        result = self.prepare_owned()
-        self.assertEqual(result.returncode, 0, result.stderr)
         result = self.configure()
         self.assertEqual(result.returncode, 0, result.stderr)
-        bundle = (self.root / "build/bundle").read_text()
-        self.assertIn(str(standard / "lib/libWPEWebKit-2.0.so.1.0"), bundle)
-        self.assertNotIn(str(owned), bundle)
+        self.assertEqual((self.root / "build/dirs").read_text(), str(self.lib))
+        self.assertEqual((self.root / "build/bundle").read_text(), "")
 
-    def test_failed_prepare_does_not_register(self):
-        self.create_owned_sdk(theme=False)
-        result = self.prepare_owned()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.sdk / "ready").exists())
+    def test_compatible_standard_sdk_still_has_priority(self) -> None:
+        standard = self.lib
+        self.install_sdk("2.60.0")
+        result = self.probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "probe/selection").read_text().splitlines(),
+                         ["wpe-webkit-2.0", "2.54.5", str(standard), "system"])
 
-    def test_wrong_record_and_mixed_sdk_are_not_accepted(self):
+    def test_visible_fixed_sdk_still_uses_its_installed_runtime(self) -> None:
+        self.install_sdk()
+        self.env["PKG_CONFIG_PATH"] = str(self.pc)
+        result = self.configure()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "build/bundle").read_text(), "")
+
+    def test_missing_marker_only_for_absent_or_old_sdk(self) -> None:
         self.prepare_sdk(version="2.36.0")
-        self.create_owned_sdk()
-        prepared = self.prepare_owned()
-        self.assertEqual(prepared.returncode, 0, prepared.stderr)
-        record = self.sdk / "ready"
-        valid = record.read_text()
-        record.write_text("wrong")
-        wrong = self.configure("wrong")
-        self.assertNotEqual(wrong.returncode, 0)
-        self.assertIn("record is invalid", wrong.stderr)
-        record.write_text(valid)
-        (self.pc / "wpe-1.0.pc").unlink()
-        mixed = self.configure("mixed")
-        self.assertNotEqual(mixed.returncode, 0)
-        self.assertIn("outside its fixed prefix", mixed.stderr)
+        self.install_sdk("2.48.0")
+        marker = self.root / "probe/missing-sdk"
+        for path in (self.env["PKG_CONFIG_LIBDIR"], str(self.empty)):
+            self.env["PKG_CONFIG_LIBDIR"] = path
+            self.assertNotEqual(self.probe().returncode, 0)
+            self.assertEqual(marker.read_bytes(), b"")
+        self.install_sdk()
+        self.install_sdk("2.56.0", theme=False)
+        failed = self.probe()
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("missing a required compile/link API", failed.stderr)
+        self.assertFalse(marker.exists())
+        self.assertFalse((self.root / "probe/selection").exists())
 
-    def test_cross_configuration_never_selects_native_owned_sdk(self):
+    def test_fixed_sdk_must_match_directory_version_and_own_dependencies(self) -> None:
+        self.prepare_sdk(version="2.36.0")
+        self.install_sdk()
+        self.package("wpe-webkit-2.0", "WPEWebKit-2.0", "2.52.0")
+        self.reject("does not match")
+        self.package("wpe-webkit-2.0", "WPEWebKit-2.0", "2.54.5")
+        (self.pc / "wpe-1.0.pc").unlink()
+        self.reject("outside its fixed prefix")
+
+    def test_fixed_sdk_cannot_escape_via_symlink(self) -> None:
         self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
-        self.create_owned_sdk()
-        prepared = self.prepare_owned()
-        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.installs.mkdir(parents=True)
+        (self.installs / "2.54.5").symlink_to(self.sdk)
+        self.reject("Invalid WPE SDK prefix")
+
+    def test_fixed_library_symlink_cannot_escape_to_another_installation(self) -> None:
+        self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
+        external = self.lib / "libwpe-1.0.so"
+        self.install_sdk()
+        selected = self.lib / external.name
+        selected.unlink()
+        selected.symlink_to(external)
+        self.reject("outside its fixed prefix")
+
+    def test_cross_configuration_never_selects_native_sdk(self) -> None:
+        self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
+        self.install_sdk()
         result = subprocess.run(
             ["cmake", "-S", self.project, "-B", self.root / "cross",
              "-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_SYSTEM_PROCESSOR=aarch64"],
@@ -336,22 +341,18 @@ class WpeSdkConfigureTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("WPE WebKit development files were not found", result.stderr)
 
-    def test_invalid_visible_standard_metadata_does_not_select_owned_sdk(self):
+    def test_invalid_visible_standard_metadata_does_not_select_fixed_sdk(self):
         with (self.pc / "wpe-webkit-2.0.pc").open("a") as metadata:
             metadata.write("Requires: missing-fixture-package-xyz\n")
-        self.create_owned_sdk()
-        prepared = self.prepare_owned()
-        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.install_sdk()
         self.reject("Cannot determine the standard WPE SDK metadata")
 
-    def test_unresolved_cmake_prefix_metadata_does_not_select_owned_sdk(self):
+    def test_unresolved_cmake_prefix_metadata_does_not_select_fixed_sdk(self):
         standard_prefix = self.sdk
         with (self.pc / "wpe-webkit-2.0.pc").open("a") as metadata:
             metadata.write("Requires: missing-fixture-package-xyz\n")
         self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
-        self.create_owned_sdk()
-        prepared = self.prepare_owned()
-        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.install_sdk()
         for channel in ("cmake", "environment"):
             with self.subTest(channel=channel):
                 env = self.env.copy()
@@ -366,9 +367,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
 
     def test_compatible_but_broken_standard_never_falls_back(self):
         self.prepare_sdk(theme=False)
-        self.create_owned_sdk()
-        prepared = self.prepare_owned()
-        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.install_sdk()
         self.reject("missing a required compile/link API")
 
     def test_missing_sdk_reports_preparation_required(self):

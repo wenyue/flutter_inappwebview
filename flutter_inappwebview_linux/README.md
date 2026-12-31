@@ -16,4 +16,4 @@ should add it to your `pubspec.yaml` as usual.
 
 A compatible WPE WebKit development SDK (2.50 or newer) is required.
 See [WPE backend setup](WPE_BACKEND.md) for supported SDK discovery,
-explicit dependency preparation, and backend selection.
+backend selection, and runtime packaging requirements.
