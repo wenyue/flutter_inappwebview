@@ -16,12 +16,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="wpe-sdk-contract-")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.sdk = self.root / "sdk"
-        self.lib = self.sdk / "lib"
-        self.pc = self.lib / "pkgconfig"
-        self.headers = self.sdk / "include/wpe"
-        for directory in (self.pc, self.headers / "headless"):
-            directory.mkdir(parents=True)
+        self.create_sdk_dirs(self.root / "sdk")
         self.empty = self.root / "empty"
         self.empty.mkdir()
         # Test native discovery without exposing real installations or
@@ -45,8 +40,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
             'file(WRITE "${CMAKE_BINARY_DIR}/bundle" "${INAPPWEBVIEW_WPE_BUNDLE}")\n',
             encoding="utf-8",
         )
-        self.env = {**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(self.pc),
-                    "XDG_DATA_HOME": str(self.root / "data"), "HOME": str(self.root / "home")}
+        self.env = {**os.environ, "PKG_CONFIG_PATH": "", "PKG_CONFIG_LIBDIR": str(self.pc)}
         self.prepare_sdk()
 
     def package(self, name, library, version):
@@ -84,6 +78,7 @@ class WpeSdkConfigureTest(unittest.TestCase):
             'extern "C" void wpe_loader_init(const char*);\n', encoding="utf-8",
         )
         (self.headers / "wpe-platform.h").touch()
+        (self.headers / "WPEBufferSHM.h").touch()
         (self.headers / "headless/wpe-headless.h").write_text(
             'extern "C" void wpe_display_headless_new();\n', encoding="utf-8",
         )
@@ -101,6 +96,9 @@ class WpeSdkConfigureTest(unittest.TestCase):
         for package in ("wpe-platform-2.0", "wpe-platform-headless-2.0"):
             self.package(package, "WPEWebKit-2.0", version)
         if fdo:
+            (self.headers / "fdo-egl.h").touch()
+            (self.headers / "unstable").mkdir(exist_ok=True)
+            (self.headers / "unstable/fdo-shm.h").touch()
             (self.headers / "fdo.h").write_text(
                 'extern "C" void wpe_view_backend_exportable_fdo_get_view_backend(void*);\n',
                 encoding="utf-8",
@@ -246,13 +244,16 @@ class WpeSdkConfigureTest(unittest.TestCase):
         self.assertEqual(fresh.returncode, 0, fresh.stderr)
         self.assertEqual(self.backend("fresh"), "fdo")
 
-    def install_sdk(self, version: str = "2.54.5", *, theme: bool = True) -> None:
-        self.sdk = self.installs / version
+    def create_sdk_dirs(self, prefix: Path) -> None:
+        self.sdk = prefix
         self.lib = self.sdk / "lib"
         self.pc = self.lib / "pkgconfig"
         self.headers = self.sdk / "include/wpe"
         self.pc.mkdir(parents=True)
         (self.headers / "headless").mkdir(parents=True)
+
+    def install_sdk(self, version: str = "2.54.5", *, theme: bool = True) -> None:
+        self.create_sdk_dirs(self.installs / version)
         self.prepare_sdk(version=version, theme=theme)
 
     def probe(self) -> subprocess.CompletedProcess:
@@ -331,15 +332,57 @@ class WpeSdkConfigureTest(unittest.TestCase):
         selected.symlink_to(external)
         self.reject("outside its fixed prefix")
 
+    def test_fixed_headers_must_resolve_inside_the_sdk(self) -> None:
+        self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
+        external = self.headers
+        self.install_sdk()
+        original = self.headers.rename(self.sdk / "original")
+        self.headers.symlink_to(external)
+        self.reject("outside its fixed prefix")
+        self.headers.unlink()
+        original.rename(self.headers)
+        header = self.headers / "headless/wpe-headless.h"
+        header.unlink()
+        header.symlink_to(external / "headless/wpe-headless.h")
+        self.reject("outside its fixed prefix")
+
     def test_cross_configuration_never_selects_native_sdk(self) -> None:
         self.env["PKG_CONFIG_LIBDIR"] = str(self.empty)
         self.install_sdk()
-        result = subprocess.run(
-            ["cmake", "-S", self.project, "-B", self.root / "cross",
-             "-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_SYSTEM_PROCESSOR=aarch64"],
-            env=self.env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("WPE WebKit development files were not found", result.stderr)
+        cases = {
+            "cross": ["-DCMAKE_SYSTEM_NAME=Linux", "-DCMAKE_SYSTEM_PROCESSOR=aarch64"],
+            "compile": ["-DCMAKE_SYSROOT_COMPILE=/"],
+            "link": ["-DCMAKE_SYSROOT_LINK=/"],
+        }
+        for case, args in cases.items():
+            with self.subTest(case=case):
+                result = subprocess.run(
+                    ["cmake", "-S", self.project, "-B", self.root / case, *args],
+                    env=self.env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("WPE WebKit development files were not found", result.stderr)
+
+    def test_lower_abi_only_allowed_when_preferred_module_is_absent(self) -> None:
+        preferred = self.pc / "wpe-webkit-2.0.pc"
+        broken = preferred.read_text() + "Requires: missing-fixture-package-xyz\n"
+        self.package("wpe-webkit-1.1", "WPEWebKit-2.0", "2.54.5")
+        unrelated = self.lib / "another-target/pkgconfig"
+        unrelated.mkdir(parents=True)
+        (unrelated / preferred.name).write_text(broken)
+        for channel in ("pkg-config", "cmake"):
+            with self.subTest(channel=channel):
+                preferred.write_text(broken)
+                if channel == "cmake":
+                    self.env.update(PKG_CONFIG_LIBDIR=str(self.empty), CMAKE_PREFIX_PATH=str(self.sdk))
+                result = self.probe()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Cannot determine the standard WPE SDK metadata", result.stderr)
+                self.assertFalse((self.root / "probe/missing-sdk").exists())
+                preferred.unlink()
+                result = self.probe()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.root / "probe/selection").read_text().splitlines()[0],
+                                 "wpe-webkit-1.1")
 
     def test_invalid_visible_standard_metadata_does_not_select_fixed_sdk(self):
         with (self.pc / "wpe-webkit-2.0.pc").open("a") as metadata:
