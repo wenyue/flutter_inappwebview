@@ -185,7 +185,7 @@ target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
 # WebKit's subprocesses. Avoid a second copy of its libraries in Flutter.
 set(wpe_runtime_path "$ORIGIN")
 set(wpe_extension_path "$ORIGIN/..")
-if(FLUTTER_INAPPWEBVIEW_WPE_PREFIX)
+if(wpe_prefix)
   set(wpe_runtime_path "${INAPPWEBVIEW_WPE_LIBRARY_DIRS}")
   set(wpe_extension_path "${wpe_runtime_path}")
 endif()

@@ -8,24 +8,27 @@ The first line of `linux/cmake/wpe-requirements` specifies the minimum
 WebKit version. The following lines list pkg-config modules in search order.
 Host setup tools can read this file before choosing distribution packages.
 
-For a fixed-prefix installation, set `FLUTTER_INAPPWEBVIEW_WPE_PREFIX` to
-the canonical installation directory before adding the plugin. An explicitly
-empty value selects standard package discovery only. Leave the variable
-undefined to retain the normal system-first, managed-SDK fallback.
+Use the same discovery and compile/link checks as a Flutter build from
+the Linux plugin package directory.
 
 ```sh
-cmake -S linux/cmake/check_wpe -B build/check-wpe \
-  -DFLUTTER_INAPPWEBVIEW_WPE_PREFIX=/opt/wpe-webkit/2.54.5
+cmake -S linux/cmake/check_wpe -B build/check-wpe
 ```
 
-The probe uses the same link checks as the plugin. On success,
-`build/check-wpe/selection` contains the WebKit module name, version and
-library directory on separate lines. The probe never writes to the SDK.
-The installer owns helper executable checks and the fixed installation path.
-With an explicit prefix the plugin and extension load libraries from that
-installation. The Flutter bundle omits duplicate WPE libraries. Packagers
-must supply the matching libraries, WebKit processes, injected bundle and
-resources at their configured locations in addition to the Flutter bundle.
+On success, `build/check-wpe/selection` contains four lines in order.
+
+1. WebKit pkg-config module
+2. WebKit version
+3. Library directory
+4. `system` for ordinary package discovery or the absolute installation prefix
+   for a fixed runtime
+
+If the SDK is missing or too old and there is no suitable installation,
+the probe fails and creates an empty `build/check-wpe/missing-sdk` file.
+Other failures require diagnosis before attempting installation. Each
+configure clears the previous probe results. The SDK stays read-only.
+To verify one installation directly, pass
+`-DFLUTTER_INAPPWEBVIEW_WPE_PREFIX=/absolute/path` to the probe.
 
 ## Overview
 
@@ -75,12 +78,15 @@ You can either:
 
 ### Option 1: Use an installed compatible SDK
 
-The default CMake configure uses normal pkg-config discovery, including CMake's
-standard prefix search. A prepared SDK at a fixed installation prefix can be
-selected with the usual `PKG_CONFIG_PATH` or `CMAKE_PREFIX_PATH`; no application
-specific scripts or generated shell environment are required. The plugin
-validates the linked WebKit API and uses the libraries from those same targets
-for the runtime bundle.
+CMake first checks pkg-config, including standard CMake prefix searches.
+When the SDK is missing or too old, a native Linux build checks
+`/opt/wpe-webkit/<major>.<minor>.<patch>` and selects the highest compatible
+version by directory name. Cross builds and sysroot builds skip that search.
+No application setup scripts or shell exports are needed at build time.
+
+The selected installation must pass the plugin's compile and link checks.
+Broken metadata, unresolved explicit CMake search prefixes and a failing
+selected SDK stop configuration. Repair the installation before retrying.
 
 If the selected SDK or backend changes, configure in a fresh build directory.
 The plugin does not remove or modify the old build outputs. A WPE SDK may have
@@ -95,6 +101,14 @@ the system owner has approved the effects. Do not disable security or
 sandbox features to make the preparation succeed.
 
 ### Option 2: Build from Source
+
+These notes are for the host setup or packaging maintainer. Verify the
+[official release archives](https://wpewebkit.org/release/verify/) before
+building. Set `WPE_PREFIX` to the final versioned installation directory
+when building the SDK. Install WebKit, libwpe and the selected backend in
+that same prefix using the host's normal package installation process.
+Keep the SDK and runtime paths fixed because WebKit embeds helper paths.
+The optional examples below illustrate build flags for maintainers.
 
 #### Prerequisites
 
@@ -336,144 +350,13 @@ sudo apt-get install -y libwayland-dev wayland-protocols
 | `GBM is required for USE_GBM` | Install `libgbm-dev` OR add `-DUSE_GBM=OFF` (disables GPU process) |
 | `libdrm is required for USE_LIBDRM` | Install `libdrm-dev` OR add `-DUSE_LIBDRM=OFF` |
 
-#### Explicit, fixed-prefix SDK preparation
+#### Verify installation
 
-Prefer the supported distribution's development packages if they satisfy the
-plugin's minimum version and link checks. For example, the official Ubuntu
-[22.04 WPE package](https://packages.ubuntu.com/jammy/libwpewebkit-1.0-dev)
-is 2.36, which is too old for this plugin. At present this project has not
-verified a compatible prebuilt WPE SDK for Ubuntu 22.04 and 24.04. The following
-is a fixed-source preparation starting point, not a binary compatibility
-certification for those systems. A host owner must prepare the supported build
-dependencies separately.
-
-Choose a new, user-owned absolute prefix for the host's distribution,
-architecture and compiler. For the plugin's optional automatic local discovery,
-native Ubuntu 22.04/24.04 x86_64 uses the following fixed location (the actual
-directory is not created by the plugin):
-
-```bash
-# Set only during explicit SDK preparation; a later Flutter shell need not source it.
-case "${XDG_DATA_HOME:-}" in /*) DATA_HOME="$XDG_DATA_HOME";; *) DATA_HOME="$HOME/.local/share";; esac
-# Select the actual host version (22.04 or 24.04) and do not relocate this directory.
-WPE_PREFIX="$DATA_HOME/flutter_inappwebview/wpe/ubuntu-24.04/x86_64/2.54.5"
-```
-
-Use the corresponding 22.04 path on Ubuntu 22.04. This optional mechanism does
-not claim compatibility across distributions, architectures or cross-toolchains.
-Keep the prefix fixed: WebKit embeds the installed helper-process path.
-Reuse only the same verified SDK and host ABI, never a moved or partly compiled directory. Limit the initial compile to two jobs;
-do not run it automatically from an application configure.
-
-These example release versions are pinned for reproducibility, not an automatic
-upgrade policy. Check the upstream stable updates and
-[release verification instructions](https://wpewebkit.org/release/verify/)
-before a new preparation. Verify the published SHA-256 digest and release
-signature before extracting any archive.
-
-- [libwpe 1.16.3](https://wpewebkit.org/release/libwpe-1.16.3.html):
-  `c880fa8d607b2aa6eadde7d6d6302b1396ebc38368fe2332fa20e193c7ee1420`.
-- [WPE WebKit 2.54.5](https://wpewebkit.org/release/wpewebkit-2.54.5.html):
-  `f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c`.
-- Only for legacy FDO,
-  [WPEBackend-fdo 1.16.1](https://wpewebkit.org/release/wpebackend-fdo-1.16.1.html):
-  `544ae14012f8e7e426b8cb522eb0aaaac831ad7c35601d1cf31d37670e0ebb3b`.
-
-After fetching and verifying the official sources, use the following separate
-build steps inside their extracted source directories. Do not use sudo for
-these builds or their installs. A failed preparation is not a reusable SDK;
-keep its build log and use the existing versioned SDK only if it still passes
-the native checks.
-
-```bash
-# Select an unused user-owned prefix specific to this host and toolchain.
-# Set WPE_PREFIX to that absolute path before preparing either dependency.
-case "$WPE_PREFIX" in /*) ;; *) exit 1 ;; esac
-test ! -e "$WPE_PREFIX" && test ! -L "$WPE_PREFIX" || exit 1
-
-# From the verified libwpe-1.16.3 source directory:
-cmake -S . -B build -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX="$WPE_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib || exit 1
-cmake --build build --parallel 2 && cmake --install build || exit 1
-
-# From the verified wpewebkit-2.54.5 source directory:
-export PKG_CONFIG_PATH="$WPE_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-cmake -S . -B build -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX="$WPE_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
-  -DCMAKE_INSTALL_RPATH="$WPE_PREFIX/lib" -DPORT=WPE \
-  -DENABLE_DOCUMENTATION=OFF -DENABLE_DEVELOPER_MODE=OFF \
-  -DENABLE_BUBBLEWRAP_SANDBOX=ON -DENABLE_WPE_PLATFORM=ON \
-  -DENABLE_WPE_PLATFORM_HEADLESS=ON -DENABLE_WPE_LEGACY_API=ON \
-  -DUSE_JPEGXL=ON || exit 1
-cmake --build build --parallel 2 && cmake --install build || exit 1
-```
-
-If using the older FDO backend instead, prepare its verified source separately
-against the same fixed prefix and follow the upstream release compatibility
-table and Meson build instructions. Do not symlink an unrelated system library
-into this SDK. Once prepared, configure the plugin or its consumer with ordinary
-pkg-config or CMake prefix discovery, or use the optional local registration
-below. No system-wide library cache change is needed. Actual cold and warm
-builds and a normal WebView runtime check are still required before publishing or recommending a prebuilt SDK for a
-particular host.
-
-#### Register a prepared local SDK (optional)
-
-A compatible standard pkg-config/CMake SDK remains the first choice. Only if
-that SDK is absent or explicitly older than 2.50 does the plugin consider the
-fixed local location above. A broken compatible SDK is an error, not a reason
-to switch automatically. If explicit CMake search prefixes are enabled and the
-standard metadata cannot be resolved, configuration also stops: a narrower
-pkg-config enumeration cannot prove absence in that broader search context.
-Correct the explicit SDK search configuration before retrying. The local prefix must already contain the SDK
-prepared from verified sources or another trusted compatible supply; this
-project does not currently publish such a binary SDK.
-
-From the Linux plugin package directory, run the following explicit, separate
-configuration with an unused developer-owned build directory:
-
-```bash
-cmake -S linux/cmake/prepare_wpe -B /path/to/unused-wpe-check-build
-```
-
-It performs the plugin's ordinary compile/link checks against the fixed WPE
-2.54.5 prefix, using existing tools and host dependencies. It does not fetch
-sources, build WebKit, install packages, edit shell startup or create the SDK
-directory. Only successful checks write a small plain-data `ready` record
-atomically inside the fixed prefix. It records local configuration/link
-success, not source authentication, integrity of all files, runtime helpers
-or cold-machine compatibility. On every later plugin configuration the
-normal package, version, link and exact library checks still run; mismatched,
-relocated or unregistered SDKs are not automatically repaired. A new shell
-can then discover the registered SDK without exports or a change to the
-embedding application. To use a different supported SDK explicitly, use
-ordinary pkg-config/CMake discovery in a fresh build directory.
-
-#### Verify Installation
-
-```bash
-# Check pkg-config can find the libraries
-pkg-config --modversion wpe-webkit-2.0
-# (OPTIONAL - only for legacy fallback)
-pkg-config --modversion wpebackend-fdo-1.0
-pkg-config --modversion wpe-1.0
-```
-
-If pkg-config doesn't find the libraries, add the installation path:
-
-```bash
-export PKG_CONFIG_PATH=$WPE_PREFIX/lib/pkgconfig:$WPE_PREFIX/lib/$(uname -m)-linux-gnu/pkgconfig:$PKG_CONFIG_PATH
-```
+Run the [SDK probe](#probing-an-installed-sdk) from a fresh build directory.
+Check the selected installation and the WebKit helper processes before
+running the app on the target system.
 
 ## Building the Flutter Plugin
-
-The plugin automatically detects WPE libraries via pkg-config. When WPE is found, it:
-
-1. **Compiles with the WPE backend**
-2. **By default, bundles WPE libraries** into the Flutter app's `lib/` directory
-3. **Includes matching SDK library aliases** without choosing a different library version
 
 ### Build Your App
 
@@ -500,13 +383,17 @@ Run the app with the selected WPE runtime installed:
 
 ### What Gets Bundled
 
-Without an explicit prefix, the plugin exports libraries from the WebKit and
-libwpe targets and its selected backend, including any existing aliases that
-resolve to those exact files. It never searches a general system directory
-for substitute library versions after linking. The Flutter application copies
-that list into its normal bundle. This does not relocate WebKit's installed
-helper processes or replace other host runtime dependencies. An actual
-WebView runtime check on the target system remains necessary.
+For an installation under `/opt/wpe-webkit/<version>` or an explicitly
+selected prefix, the plugin and its web process extension load libraries
+from that installation. The Flutter bundle omits duplicate WPE libraries.
+Packagers must supply the matching libraries, WebKit processes, injected
+bundle and resources at their configured locations.
+
+For ordinary system packages, the plugin exports its selected WebKit,
+libwpe and backend libraries, including aliases that resolve to those exact
+files. The Flutter application copies that list into its normal bundle.
+This does not relocate WebKit's installed helper processes or replace other
+runtime dependencies. Test an actual WebView on the target system.
 
 ## Architecture
 
@@ -546,7 +433,8 @@ InAppWebView (C++)
 
 ### "WPE WebKit not found"
 
-Ensure pkg-config can find the libraries:
+Run the [SDK probe](#probing-an-installed-sdk) to check all supported
+locations. For a system package, inspect its pkg-config entries directly.
 
 ```bash
 # Core WPE WebKit library (required)
@@ -561,18 +449,12 @@ pkg-config --cflags --libs wpe-platform-headless-2.0
 pkg-config --cflags --libs wpebackend-fdo-1.0
 ```
 
-If not found, add the installation prefix:
-
-```bash
-export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:/usr/local/lib/$(uname -m)-linux-gnu/pkgconfig:$PKG_CONFIG_PATH
-```
-
 ### "Failed to load WPEBackend-default.so"
 
 This error only applies to the **WPEBackend-FDO (legacy)** backend. If you're using WPEPlatform, you won't see this error.
 
 Verify that the selected FDO SDK provides its own backend library at the
-expected location. For an explicitly prepared user-owned prefix, refer to the
+expected location. For a fixed-prefix installation, refer to the
 matching SDK installation instructions and keep any required alias inside that
 prefix or the application bundle. Do not change system library aliases or
 point the plugin at an unrelated SDK to work around a loader error.
@@ -597,13 +479,6 @@ sudo apt-get install ruby ruby-dev
 # If you see GObject introspection errors
 sudo apt-get install gobject-introspection libgirepository1.0-dev
 ```
-
-### Libraries not bundled
-
-If libraries aren't being bundled, check:
-
-1. CMake output for "Will bundle" messages
-2. Library paths are correct in pkg-config
 
 ## Resources
 
